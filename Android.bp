@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// iDroid's binaries are the unmodified ones of the v0.12.0 release APK (GPL-3.0,
-// https://github.com/tiann/idroid). They sit together so $ORIGIN finds gpuhost's library.
+// PocketNT's binaries are built from pocketnt/ by prebuilt/build.sh. They sit together:
+// pocketnt looks for its helpers beside itself.
 prebuilt_etc {
     name: "init.wingsi.rc",
     src: "rootdir/init.wingsi.rc",
@@ -33,157 +33,94 @@ cc_defaults {
     name: "wingsi_prebuilt",
     compile_multilib: "64",
     system_ext_specific: true,
+    relative_install_path: "wingsi",
     check_elf_files: false,
     strip: { none: true },
 }
 
 cc_prebuilt_binary {
-    name: "ikernel",
+    name: "pocketnt",
     defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/libikernel.so"],
-    relative_install_path: "wingsi",
+    srcs: ["prebuilt/pocketnt"],
 }
 
 cc_prebuilt_binary {
-    name: "gpuhost",
+    name: "pntgpu",
     defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/libgpuhost.so"],
-    relative_install_path: "wingsi",
-}
-
-cc_prebuilt_library_shared {
-    name: "libreims_vgpu",
-    defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/libreims_vgpu.so"],
-}
-
-cc_prebuilt_library_shared {
-    name: "libreims_vgpu_compile",
-    defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/libreims_vgpu_compile.so"],
-}
-
-// The fallback graphics drivers and what loads them, for phones whose own driver cannot draw
-// for iOS (rootdir/wingsi-gpuhost.sh): iDroid's release APK's, unmodified, which
-// gpu/fetch-drivers.sh puts into prebuilt/gpu. gpuhost looks for them beside itself, so they
-// are installed as files of bin/wingsi under their own names.
-cc_prebuilt_binary {
-    name: "wingsi-gpu-idroid-vulkan",
-    defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/gpu/libidroid_vulkan.so"],
-    stem: "libidroid_vulkan.so",
-    relative_install_path: "wingsi",
+    srcs: ["prebuilt/pntgpu"],
 }
 
 cc_prebuilt_binary {
-    name: "wingsi-gpu-hook-impl",
+    name: "pntvk",
     defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/gpu/libhook_impl.so"],
-    stem: "libhook_impl.so",
-    relative_install_path: "wingsi",
+    srcs: ["prebuilt/pntvk"],
 }
 
 cc_prebuilt_binary {
-    name: "wingsi-gpu-main-hook",
+    name: "pntsound",
     defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/gpu/libmain_hook.so"],
-    stem: "libmain_hook.so",
-    relative_install_path: "wingsi",
+    srcs: ["prebuilt/pntsound"],
 }
 
 cc_prebuilt_binary {
-    name: "wingsi-gpu-file-redirect-hook",
+    name: "pntsetup",
     defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/gpu/libfile_redirect_hook.so"],
-    stem: "libfile_redirect_hook.so",
-    relative_install_path: "wingsi",
+    srcs: ["prebuilt/pntsetup"],
 }
 
-cc_prebuilt_binary {
-    name: "wingsi-gpu-gsl-alloc-hook",
-    defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/gpu/libgsl_alloc_hook.so"],
-    stem: "libgsl_alloc_hook.so",
-    relative_install_path: "wingsi",
-}
-
-cc_prebuilt_binary {
-    name: "wingsi-gpu-vulkan-freedreno",
-    defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/gpu/libvulkan_freedreno.so"],
-    stem: "libvulkan_freedreno.so",
-    relative_install_path: "wingsi",
-}
-
-cc_prebuilt_binary {
-    name: "wingsi-gpu-vulkan-panfrost",
-    defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/gpu/libvulkan_panfrost.so"],
-    stem: "libvulkan_panfrost.so",
-    relative_install_path: "wingsi",
-}
-
-sh_binary {
-    name: "wingsi-gpuhost",
-    src: "rootdir/wingsi-gpuhost.sh",
-    filename: "wingsi-gpuhost",
-    system_ext_specific: true,
-}
-
-// iDroid's firmware preparation (tools/fwprep) and its files for iOS's side, out of the same
-// release APK as the binaries above (recovery/guest-files.sh).
-cc_prebuilt_binary {
-    name: "fwprep",
-    defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/libfwprep.so"],
-    relative_install_path: "wingsi",
-}
-
-// Built from recovery/setup (recovery/setup/build.sh): the firmware's download and install.
-cc_prebuilt_binary {
-    name: "wingsi-setup",
-    defaults: ["wingsi_prebuilt"],
-    srcs: ["prebuilt/wingsi-setup"],
-    relative_install_path: "wingsi",
-}
-
+// PocketNT's own Windows programs, which wingsi-setup and each boot put into Windows.
 prebuilt_etc {
-    name: "wingsi-guest.tar",
-    src: "prebuilt/guest.tar",
-    filename: "guest.tar",
-    sub_dir: "wingsi",
+    name: "wingsi-pntshell.exe",
+    src: "prebuilt/guest/pntshell.exe",
+    filename: "pntshell.exe",
+    sub_dir: "wingsi/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-guest-mac.tar",
-    src: "prebuilt/guest-mac.tar",
-    filename: "guest-mac.tar",
-    sub_dir: "wingsi",
+    name: "wingsi-pntd3d.dll",
+    src: "prebuilt/guest/pntd3d.dll",
+    filename: "pntd3d.dll",
+    sub_dir: "wingsi/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-guest-watch.tar",
-    src: "prebuilt/guest-watch.tar",
-    filename: "guest-watch.tar",
-    sub_dir: "wingsi",
-    system_ext_specific: true,
-}
-
-// iDroid's camera provider for iOS, which "fwprep camera" puts into the root (camera/).
-prebuilt_etc {
-    name: "wingsi-isp.mediacapture",
-    src: "prebuilt/ISP.mediacapture",
-    filename: "ISP.mediacapture",
-    sub_dir: "wingsi",
+    name: "wingsi-pntd3d64.dll",
+    src: "prebuilt/guest/pntd3d64.dll",
+    filename: "pntd3d64.dll",
+    sub_dir: "wingsi/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-notices.txt",
-    src: "prebuilt/NOTICES.iDroid.txt",
-    filename: "NOTICES.txt",
-    sub_dir: "wingsi",
+    name: "wingsi-pntd3d32.dll",
+    src: "prebuilt/guest/pntd3d32.dll",
+    filename: "pntd3d32.dll",
+    sub_dir: "wingsi/guest",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "wingsi-pntaudio.dll",
+    src: "prebuilt/guest/pntaudio.dll",
+    filename: "pntaudio.dll",
+    sub_dir: "wingsi/guest",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "wingsi-pntaudio64.dll",
+    src: "prebuilt/guest/pntaudio64.dll",
+    filename: "pntaudio64.dll",
+    sub_dir: "wingsi/guest",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "wingsi-pntaudio32.dll",
+    src: "prebuilt/guest/pntaudio32.dll",
+    filename: "pntaudio32.dll",
+    sub_dir: "wingsi/guest",
     system_ext_specific: true,
 }
