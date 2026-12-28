@@ -15,28 +15,22 @@ service zygote_secondary /system/bin/true
 on post-fs-data
     # Device-encrypted: readable at boot, with nobody there to unlock user storage.
     mkdir /data/wingsi 0771 2900 2900 encryption=Require
-    mkdir /data/wingsi/root 0770 2900 2900
-    mkdir /data/wingsi/gpu 0770 2900 2900
     mkdir /data/wingsi/tmp 0770 2900 2900
+    mkdir /data/wingsi/download 0770 2900 2900
     start wingsi-recovery
 
-# Both run as an unprivileged user (2900, plus inet for the guest's sockets). The su
-# domain is permissive and exists only on userdebug and eng: bring-up only.
-service wingsi-gpu /system_ext/bin/wingsi-boot gpu
+# PocketNT's session, as an unprivileged user (2900, plus inet for Windows' sockets). The su
+# domain is permissive and exists only on userdebug and eng: bring-up only. As many files as an
+# Android app may have open: each Windows program is a process of the session's.
+service wingsi-kernel /system_ext/bin/wingsi-boot
     user 2900
     group 2900 inet
     seclabel u:r:su:s0
+    rlimit nofile 32768 32768
     disabled
     oneshot
 
-service wingsi-kernel /system_ext/bin/wingsi-boot kernel
-    user 2900
-    group 2900 inet
-    seclabel u:r:su:s0
-    disabled
-    oneshot
-
-# Wi-Fi without the framework: joins the saved network, for the setup and then for iOS.
+# Wi-Fi without the framework: joins the saved network, for the setup and then for Windows.
 service wingsi-wifi /system_ext/bin/wingsi-wifi
     user root
     group root inet net_admin net_raw wifi
@@ -44,7 +38,7 @@ service wingsi-wifi /system_ext/bin/wingsi-wifi
     disabled
 
 # First-run setup and recovery, at every boot: ends at once, after a moment for Volume Down,
-# when there is nothing to do. iOS starts once it has ended, however it ended.
+# when there is nothing to do. Windows starts once it has ended, however it ended.
 # Through wingsi-recovery-wait: a touch driver may load after post-fs-data (Pixels).
 service wingsi-recovery /system_ext/bin/wingsi-recovery-wait
     user root
@@ -53,7 +47,7 @@ service wingsi-recovery /system_ext/bin/wingsi-recovery-wait
     disabled
     oneshot
 
-# The name stays on screen from the splash until iOS draws, so that nothing goes black.
+# The name stays on screen from the splash until Windows draws, so that nothing goes black.
 service wingsi-logo /system_ext/bin/wingsi-recovery --logo
     user root
     group root graphics
@@ -65,7 +59,6 @@ on property:init.svc.wingsi-recovery=running
     start wingsi-logo
 
 on property:init.svc.wingsi-recovery=stopped
-    start wingsi-gpu
     start wingsi-kernel
 
 # Say the boot is over, as system_server would. Vendors hold some things back until then:
@@ -122,10 +115,10 @@ on property:init.svc.storaged=running
     stop storaged
 
 # No system_server to do it: keep the bootloader from falling back to the other slot, once
-# iOS's picture or winGSI Recovery's screens have been up for a minute (wingsi-watch).
+# Windows' picture or winGSI Recovery's screens have been up for a minute (wingsi-watch).
 on property:wingsi.boot.ok=*
     exec_background u:r:su:s0 root root -- /system_ext/bin/wingsi-watch healthy
 
-# wingsi-gpu or wingsi-kernel ended by itself (wingsi-boot): restart both, with a limit.
+# PocketNT's session ended by itself (wingsi-boot): start it again, with a limit.
 on property:wingsi.ended=*
     exec_background u:r:su:s0 root root -- /system_ext/bin/wingsi-watch ended ${wingsi.ended}
