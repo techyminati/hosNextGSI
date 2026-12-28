@@ -1,19 +1,28 @@
 # winGSI
 
-A generic arm64 Android GSI that boots straight into iOS, with no zygote and no Android apps.
-It keeps only enough of Android to run the device's own vendor HALs.
+A generic arm64 Android GSI that boots straight into Windows 11 ARM64, with no zygote and no
+Android apps. It runs Windows on PocketNT, a user-mode NT kernel. It keeps only enough of
+Android to run the device's own vendor HALs.
 
-**winGSI is based on [iDroid](https://github.com/tiann/idroid).** It is a changed version and is
-not made or endorsed by the iDroid project. The programs `ikernel`, `gpuhost`, `libreims_vgpu`,
-`libreims_vgpu_compile`, `fwprep` and the files in `guest*.tar` are iDroid's binaries, some with [our patches](patches/idroid/README.md).
+**winGSI is based on [PocketNT](https://github.com/everettjf/PocketNT) and on iGSI, which is based on [iDroid](https://github.com/tiann/idroid).**
+It is not made or endorsed by PocketNT, iDroid, or Microsoft.
 
-The image holds no Apple software. winGSI Recovery downloads the iOS firmware from Apple on the
-phone itself. Apple's license limits iOS to Apple devices: using it here is your own risk.
+The image holds no Microsoft software. winGSI Recovery downloads Windows 11 Pro 26H2 build
+26300.10251 from Microsoft on the phone itself. You need your own Windows licence.
 
 ## Status
 
-Experimental. iOS boots, draws and reaches Wi-Fi on the hardware it was developed on. Much of
-it has not been tried on real hardware.
+**Experimental. winGSI has not been built or booted on a phone yet.**
+
+Do not expect it to work. Nothing here has been run on hardware.
+
+## Needs
+
+- An unlocked bootloader.
+- A phone that takes a GSI, arm64.
+- A kernel with 4 KB pages.
+- About 14 GB free.
+- Vulkan 1.3 for Direct3D on the GPU. Without it, Direct3D runs in software.
 
 ## Required patch
 
@@ -32,24 +41,9 @@ Apply to the LineageOS tree before building, and again after a `repo sync`:
 Without it the product's `libinit.force_permissive` setting does nothing. It was made on
 LineageOS 24.0 (`system/core` 65d661b1a).
 
-## Fallback graphics drivers
-
-iOS is drawn with the phone's own Vulkan driver. Where that lacks something iOS needs, winGSI uses
-Mesa's **Turnip** (Adreno) or **PanVK** (Mali) instead, and Recovery's **Graphics Driver** chooses
-by hand (automatic, the phone's own, Turnip, PanVK). They are the binaries iDroid's v0.12.0
-release APK carries, unmodified: Mesa (`mesa/mesa`, and `JimVulkan/mali-panvk` for PanVK), MIT;
-[libadrenotools](https://github.com/bylaws/libadrenotools) with linkernsbypass, BSD-2-Clause; and
-iDroid's Vulkan shim, GPL-3.0. The exact sources are iDroid's `gpu/sources.lock`; the license
-texts are in the image (`/system_ext/etc/wingsi/NOTICES.txt`). They are not committed here:
-`gpu/fetch-drivers.sh` downloads them, with pinned checksums. Both have run on real
-hardware; most GPUs are untried.
-
 ## Build
 
-This tree goes in `device/wingsi` of a LineageOS 24.0 checkout. First fetch the fallback drivers,
-once:
-
-    gpu/fetch-drivers.sh
+This tree goes in `device/wingsi` of a LineageOS 24.0 checkout.
 
     export WITH_ADB_INSECURE=true
     source build/envsetup.sh
@@ -58,6 +52,9 @@ once:
     m systemimage
 
 Build `userdebug`; `user` builds are not supported.
+
+To rebuild the PocketNT binaries in `prebuilt/`, run `prebuilt/build.sh`. You need an NDK,
+CMake, Ninja and Zig 0.17.
 
 ## Flash
 
@@ -69,56 +66,22 @@ Verified boot has to be off for `system`; flash your device's `vbmeta` from the 
     fastboot flash system system.img
     fastboot reboot
 
-The first boot opens winGSI Recovery: join Wi-Fi and install iOS, or another of iDroid's systems
-(iPadOS, macOS, watchOS, tvOS, HomeView Software; [which and how](recovery/README.md#systems);
-only iOS has been run on a device). Later boots go straight to the system in use.
-Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
+The first boot opens winGSI Recovery: join Wi-Fi and install Windows. Later boots go straight to
+Windows. Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
-## SIM cards, calls and messages
+## Screen
 
-iOS drives a modem of winGSI's own, which asks the phone's radio HAL: registration and signal,
-Settings' modem lines (firmware, IMEI), SIM PIN and PUK, calls, SMS and mobile data. **Apart from
-the modem lines none of this has been tried with a SIM card**. Do not rely
-on it for any call that matters. **There are no emergency calls.** There is no IMS (VoLTE, VoWiFi,
-RCS), so a network without circuit-switched calls gives no calls.
+- Tap is a click.
+- Long press is a right click.
+- Two fingers scroll.
+- An external keyboard and mouse work through evdev. They need no Bluetooth.
+- The power key turns the panel off.
 
-Mobile data is on until iOS's Cellular Data switch says otherwise, and is used while there is no
-Wi-Fi: **your carrier may charge for it**. It stays off while roaming unless iOS's Data Roaming is
-on (or `persist.wingsi.cellular.roaming` is 1). With two SIM cards it uses iOS's data line
-(`persist.wingsi.cellular.slot` picks one until iOS says). It needs an APN that gives an IPv4
-address; `persist.wingsi.cellular.apn` replaces the carrier's
-([`cellular/main.cpp`](cellular/main.cpp)). A PIN or PUK goes to the card only as typed into iOS.
+Settings are properties, set with `setprop` or in the build:
 
-A call's sound stays in the vendor's audio path (untested); mute and the speaker button are not
-carried.
-
-## Older vendors
-
-The oldest vendor the image's framework compatibility matrices take is FCM level 7 (Android 13).
-HIDL is used only where such a vendor may still have it: Wi-Fi 1.3-1.6, radio 1.5 and 1.6, GNSS
-2.0 and 2.1, Bluetooth and gatekeeper 1.0. Vibrator, lights, power and health are AIDL there.
-The HIDL paths have never run on a phone.
-
-## Location
-
-The phone's GPS as iOS's location, untested on hardware. The receiver runs while iOS's screen is on
-and iOS asks for the location, or whenever the screen is on until iOS has said.
-
-There is no network location: the first position can take minutes, outdoors.
-
-## Bluetooth
-
-iOS's own Bluetooth on the phone's controller, only for the iPhone's iOS. The controller runs and
-scans; not yet seen working in iOS. Where it does not start, Bluetooth is on in
-iOS and finds nothing. A headset's call audio goes over the controller's PCM lines, never tried with
-a headset; voice over HCI is not carried.
-
-## Sleep
-
-With iOS's screen off the phone suspends, as it does under Android, and wakes for the power key and
-iOS's alarms and timers. Untested on hardware. It stays awake with adb connected, with
-a Bluetooth device connected, and while there is sound or a download. Notifications wait until it
-wakes. An alarm set by an app other than Clock keeps it awake for good.
+- `persist.wingsi.dpi`: the scale.
+- `persist.wingsi.rotation`: `0`, `90`, `180` or `270`.
+- `persist.wingsi.gpu=0`: GPU setting, off.
 
 ## ADB
 
@@ -127,43 +90,36 @@ wakes. An alarm set by an app other than Clock keeps it awake for good.
 
 That shell is **root**: `adbd` always runs as root here, so there is nothing to switch on.
 
+## Not there yet
+
+- Calls, SIM, and mobile data.
+- Bluetooth.
+- Camera.
+- Location.
+- Sensors.
+- Suspend with the screen off.
+- On-screen keyboard.
+- External display.
+
 ## Layout
 
 | Path | What |
 | --- | --- |
-| `recovery/` | setup and recovery screens, Wi-Fi, firmware download ([README](recovery/README.md)) |
-| `display/` | puts iOS's picture on the screen; touch, keys, brightness (composer, else lights HAL) |
-| `audio/`, `battery/`, `wifilink/` | iOS's sound, battery and network, on Android's HALs |
-| `cellular/` | SIM signal in iOS's status bar and mobile data, on the radio HAL ([below](#sim-cards)) |
-| `location/` | the phone's GNSS receiver as iOS's location |
-| `ambient/` | iOS's Always-On display, StandBy and Action button: changes to the installed iOS, undone when turned off |
-| `bluetooth/` | the phone's Bluetooth controller, through its HCI HAL, for iOS's own stack |
-| `haptics/` | iOS's haptics on the vibrator HAL |
-| `sensors/` | motion, light and proximity sensors for iOS, through AOSP's sensor service |
-| `patches/idroid/` | our changes to iDroid and how to build it ([README](patches/idroid/README.md)) |
-| `sleep/` | suspends the phone while iOS's screen is off |
+| `recovery/` | setup and recovery screens, Wi-Fi, Windows download |
+| `display/` | puts Windows' picture on the screen; touch, keys, brightness |
+| `audio/` | sound, on Android's HAL |
 | `perf/` | power HAL hints |
+| `pocketnt/` | PocketNT's source, vendored ([README](pocketnt/README.md)) |
+| `prebuilt/` | PocketNT's binaries and the build script |
 | `rootdir/` | init scripts |
-| `prebuilt/` | iDroid's binaries and the download tool |
 | `slim/` | optional removal of unused parts, off by default |
+| `patches/` | changes to the Android tree that cannot live here ([README](patches/README)) |
 
-## Source of iDroid's binaries
+## Logs
 
-`ikernel`, `fwprep`, `gpuhost`, `libreims_vgpu`, `libreims_vgpu_compile` and the camera provider
-`ISP.mediacapture` in `prebuilt/`, and `idroid-location` and `iDroidAudio.driver` in `guest.tar`, are built with the changes in [`patches/idroid/`](patches/idroid/README.md), which says how. The other
-iDroid binaries there and in `cellular/prebuilt/` are unmodified, built by the iDroid project. All are from
-[this source](https://github.com/tiann/idroid/tree/b0020f9358e0116c90ffadd4305cf24b28d32db3), which is under GPL-3.0. Its
-[`gpu/sources.lock`](https://github.com/tiann/idroid/blob/b0020f9358e0116c90ffadd4305cf24b28d32db3/gpu/sources.lock) names the exact
-sources of the graphics libraries. If you update the binaries, update these links with them.
+Logs are in `/data/wingsi/tmp`.
 
 ## License
 
-GPL-3.0-or-later, see [`LICENSE`](LICENSE). iDroid is GPL-3.0; its notices are in
-`prebuilt/NOTICES.iDroid.txt`.
-
-## Tuning iDroid
-
-`/data/wingsi/ikernel.args` (`/data/wingsi/<system>/` for the others) adds options to `ikernel`, one
-argument a line, at its next start: iDroid's `--adaptive-phase`, `--home-cores`,
-`--rcv-spin`, `--log frames` (its `docs/development.md`). Delete the file to return to the
-defaults. Our changes to iDroid's source are in [`patches/idroid`](patches/idroid/README.md).
+GPL-3.0-or-later, see [`LICENSE`](LICENSE). PocketNT is GPL-3.0; its notices are in
+[`pocketnt/LICENSE`](pocketnt/LICENSE).
