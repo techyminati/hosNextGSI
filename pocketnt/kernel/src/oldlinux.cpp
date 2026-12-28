@@ -1,0 +1,56 @@
+#include "oldlinux.hpp"
+
+#include <android/api-level.h>
+#include <dirent.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdlib>
+#include <vector>
+
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+
+namespace pn {
+
+static bool pretend_old() {
+    static const bool old = std::getenv("POCKETNT_OLD_LINUX") != nullptr;
+    return old;
+}
+
+void* map_at(u64 at, u64 size, int prot, int flags, int fd, u64 offset) {
+    if (!pretend_old()) flags |= MAP_FIXED_NOREPLACE;
+    void* p = mmap(reinterpret_cast<void*>(at), size, prot, flags, fd, static_cast<off_t>(offset));
+    if (p == MAP_FAILED || reinterpret_cast<u64>(p) == at) return p;
+    munmap(p, size);
+    errno = EEXIST;
+    return MAP_FAILED;
+}
+
+void close_from(int lowest, int keep, int keep_end) {
+    std::vector<int> all;
+    DIR* d = opendir("/proc/self/fd");
+    if (d) {
+        while (const dirent* e = readdir(d))
+            if (e->d_name[0] != '.') all.push_back(std::atoi(e->d_name));
+        closedir(d);
+    } else {
+        for (int fd = 0; fd < 1024; ++fd) all.push_back(fd);
+    }
+    for (int fd : all)
+        if (fd >= lowest && (fd < keep || fd >= keep_end)) ::close(fd);
+}
+
+long copy_range(int from, long long* in, int to, long long* out, u64 size) {
+    static const bool known = !pretend_old() && android_get_device_api_level() >= 34;
+    if (!known) {
+        errno = ENOSYS;
+        return -1;
+    }
+    return syscall(SYS_copy_file_range, from, in, to, out, size, 0u);
+}
+
+}  // namespace pn
