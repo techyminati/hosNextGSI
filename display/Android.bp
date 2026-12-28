@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Windows on the device's own screen, with no framework.
+cc_binary {
+    name: "wingsi-display",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: [
+        "backlight.cpp",
+        "host.cpp",
+        "input.cpp",
+        "screen.cpp",
+        "session.cpp",
+    ],
+    cpp_std: "c++20",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wno-unused-parameter",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder",
+        "libbinder_ndk",
+        "libcutils",
+        "libgui",
+        "libhidlbase",
+        "liblog",
+        "libnativewindow",
+        "libui",
+        "libutils",
+    ],
+    static_libs: ["android.hardware.light-V2-ndk"],
+    init_rc: ["wingsi-display.rc"],
+}
+
+// The touch gestures (touch.h).
+cc_test_host {
+    name: "wingsi_touch_test",
+    gtest: false,
+    srcs: ["touch_test.cpp"],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}
+
+// The link to PocketNT's session (session.h), against a stand-in for it.
+cc_test_host {
+    name: "wingsi_session_test",
+    gtest: false,
+    srcs: [
+        "session.cpp",
+        "session_test.cpp",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+        "-UNDEBUG",
+    ],
+}
