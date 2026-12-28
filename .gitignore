@@ -1,2 +1,3 @@
 .DS_Store
-prebuilt/gpu/
+pocketnt/build/
+__pycache__/
