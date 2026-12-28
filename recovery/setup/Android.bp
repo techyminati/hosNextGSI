@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+cc_binary {
+    name: "wingsi-setup",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    relative_install_path: "wingsi",
+    srcs: [
+        "download.cpp",
+        "main.cpp",
+    ],
+    cpp_std: "c++20",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    shared_libs: ["libcrypto"],
+}
