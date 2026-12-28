@@ -28,7 +28,7 @@ using android::base::Split;
 namespace wingsi {
 namespace {
 
-constexpr uid_t kIdroidUid = 2900;
+constexpr uid_t kWingsiUid = 2900;
 constexpr gid_t kInetGid = 3003;
 
 std::string ask(const std::string& request) {
@@ -103,17 +103,14 @@ void wifiForget(const std::string& ssid) {
 }
 
 void Setup::start(const std::string& dir, const std::string& bin, const std::string& target) {
-    // Testing only, on a debuggable build: the firmware from a server nearby instead of Apple's.
+    // Testing only, on a debuggable build: the image from a server nearby instead of
+    // Microsoft's.
     const std::string url = android::base::GetBoolProperty("ro.debuggable", false)
-                                    ? android::base::GetProperty("persist.wingsi.ipsw_url", "")
+                                    ? android::base::GetProperty("persist.wingsi.image_url", "")
                                     : "";
     std::vector<std::string> args = {"-dir", dir, "-bin", bin, "-target", target};
     if (!url.empty()) args.insert(args.end(), {"-url", url});
     run(bin + "/wingsi-setup", args);
-}
-
-void Setup::jailbreak(const std::string& dir, const std::string& bin, const std::string& mode) {
-    run(bin + "/wingsi-setup", {"-dir", dir, "-bin", bin, "-jailbreak", mode});
 }
 
 void Setup::run(const std::string& program, const std::vector<std::string>& arguments) {
@@ -122,7 +119,7 @@ void Setup::run(const std::string& program, const std::vector<std::string>& argu
     error.clear();
     retry.clear();
     step.clear();
-    have = total = stepDone = stepTotal = 0;  // not the last run's, perhaps another system's
+    have = total = stepDone = stepTotal = 0;  // not the last run's, perhaps another image's
     speed = 0;
     mSampleTime = 0;
     mBuffer.clear();
@@ -132,7 +129,7 @@ void Setup::run(const std::string& program, const std::vector<std::string>& argu
     if (mPid == 0) {
         dup2(pipes[1], STDOUT_FILENO);
         const gid_t groups[] = {kInetGid};
-        if (setgroups(1, groups) != 0 || setgid(kIdroidUid) != 0 || setuid(kIdroidUid) != 0) {
+        if (setgroups(1, groups) != 0 || setgid(kWingsiUid) != 0 || setuid(kWingsiUid) != 0) {
             _exit(126);
         }
         prctl(PR_SET_PDEATHSIG, SIGTERM);  // after setuid, which clears it
