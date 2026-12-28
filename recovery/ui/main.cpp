@@ -444,19 +444,19 @@ void aboutScreen() {
     auto p = ui::page("about", "back", [] { gUp(); });
     ui::paragraph(p.body, "winGSI", ui::fonts().title, ui::kText);
     ui::paragraph(p.body,
-                  "Free and open source software by techyminati, under the GNU General Public "
-                  "License, version 3 or later. You may use, study, share and change it; what you "
+                  "Free and open source software by Aryan Sinha (techyminati), under the GNU "
+                  "General Public License, version 3 or later. You may use, study, share and change it; what you "
                   "share stays under the same license, with its source.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body, "It comes with ABSOLUTELY NO WARRANTY, to the extent the law permits.");
     lv_obj_t* c = ui::card(p.body);
-    ui::row(c, "techyminati", "", nullptr, ui::kText, "Author of winGSI");
+    ui::row(c, "Aryan Sinha", "", nullptr, ui::kText, "techyminati, author of winGSI");
     ui::row(c, "github.com/techyminati/iGSI", "", nullptr, ui::kText, "Source code");
     ui::row(c, "GPL-3.0-or-later", "", nullptr, ui::kText, "License");
     ui::paragraph(p.body, "built on", ui::fonts().title, ui::kText);
     lv_obj_t* b = ui::card(p.body);
     ui::row(b, "PocketNT", "", nullptr, ui::kText, "github.com/everettjf/PocketNT, GPL-3.0");
-    ui::row(b, "iGSI", "", nullptr, ui::kText, "github.com/erfanoabdi/iGSI, GPL-3.0-or-later");
+    ui::row(b, "iGSI by Erfan Abdi", "", nullptr, ui::kText, "github.com/erfanoabdi/iGSI, GPL-3.0-or-later");
     ui::row(b, "iDroid", "", nullptr, ui::kText, "github.com/tiann/idroid, GPL-3.0");
     ui::row(b, "LineageOS and Android", "", nullptr, ui::kText, "lineageos.org, mostly Apache-2.0");
     ui::row(b, "LVGL", "", nullptr, ui::kText, "lvgl.io, MIT");
