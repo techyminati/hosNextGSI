@@ -18,6 +18,18 @@ The image holds no Microsoft software. winGSI Recovery downloads Windows 11 Pro 
 
 Do not expect it to work. Nothing here has been run on hardware.
 
+## Screenshots
+
+winGSI Recovery, which installs Windows and looks after it:
+
+| Start | Welcome | Language | License terms |
+| --- | --- | --- | --- |
+| ![The winGSI name at start](docs/images/recovery-splash.png) | ![The welcome page](docs/images/recovery-welcome.png) | ![The list of languages](docs/images/recovery-language.png) | ![The license terms](docs/images/recovery-license.png) |
+
+| Menu | Wi-Fi | Power | About |
+| --- | --- | --- | --- |
+| ![The menu of tiles](docs/images/recovery-menu.png) | ![The list of networks](docs/images/recovery-wifi.png) | ![The power menu](docs/images/recovery-power.png) | ![Credits and license](docs/images/recovery-about.png) |
+
 ## Needs
 
 - An unlocked bootloader.
