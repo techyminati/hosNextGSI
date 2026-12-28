@@ -4,9 +4,9 @@ A generic arm64 Android GSI that boots straight into Windows 11 ARM64, with no z
 Android apps. It runs Windows on PocketNT, a user-mode NT kernel. It keeps only enough of
 Android to run the device's own vendor HALs.
 
-winGSI is free and open source software by techyminati under the GPL. Source: https://github.com/techyminati/iGSI
+winGSI is free and open source software by Aryan Sinha (techyminati) under the GPL. Source: https://github.com/techyminati/iGSI
 
-**winGSI is based on [PocketNT](https://github.com/everettjf/PocketNT) and on [iGSI](https://github.com/erfanoabdi/iGSI) by erfanoabdi, which is based on [iDroid](https://github.com/tiann/idroid).**
+**winGSI is based on [PocketNT](https://github.com/everettjf/PocketNT) and on [iGSI](https://github.com/erfanoabdi/iGSI) by Erfan Abdi (erfanoabdi), which is based on [iDroid](https://github.com/tiann/idroid).**
 It is not made or endorsed by PocketNT, iDroid, or Microsoft.
 
 The image holds no Microsoft software. winGSI Recovery downloads Windows 11 Pro 26H2 build
