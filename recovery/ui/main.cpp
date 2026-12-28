@@ -2,12 +2,12 @@
 // wingsi-recovery: winGSI's first-run setup and its recovery menu, drawn with LVGL on a
 // SurfaceFlinger layer of its own, with no Android framework.
 //
-// It runs at every boot, before iOS (init.wingsi.rc starts iOS once it ends). With a system
-// installed, the phone passing the checks and Volume Down not pressed, it ends after a moment.
+// It runs at every boot, before Windows (init.wingsi.rc starts Windows once it ends). With
+// Windows installed, the phone passing the checks and Volume Down not pressed, it ends after a moment.
 //
 //   wingsi-recovery [--dir DIR] [--show] [--bin DIR] [--fonts DIR]
 //     --dir   instead of /data/wingsi, for testing
-//     --bin, --fonts  where wingsi-setup, fwprep, ikernel and the fonts are
+//     --bin, --fonts  where wingsi-setup and the fonts are
 //     --show  as if Volume Down were held
 
 #define LOG_TAG "wingsi-recovery"
@@ -34,13 +34,13 @@
 #include "checks.h"
 #include "client.h"
 #include "host.h"
-#include "systems.h"
 #include "ui.h"
+#include "windows.h"
 
 using android::base::GetProperty;
 using android::base::SetProperty;
 using wingsi::Network;
-using wingsi::System;
+using wingsi::Language;
 using wingsi::WifiStatus;
 
 namespace {
@@ -56,52 +56,20 @@ bool gQuit = false;
 bool gFirstRun = false;  // the guide, not the menu
 std::function<void()> gRefresh;  // what keeps the current screen up to date
 
-// The system the screens are about, and the one that starts (persist.wingsi.system, which
-// wingsi-boot and wingsi-display read; with --dir it is only kept here).
-const System* gSystem = &wingsi::kSystems[0];
-std::string gActive;
-
-std::string sysDir() {
-    return wingsi::systemDir(gDir, *gSystem);
-}
-
-bool installed(const System& s) {
-    return access((wingsi::systemDir(gDir, s) + "/root/sbin/launchd").c_str(), F_OK) == 0;
-}
+// The language the screens are about: the installed one (persist.wingsi.language), or the one
+// being installed. With --dir it is only kept here.
+const Language* gLanguage = &wingsi::kLanguages[0];
 
 bool installed() {
-    return installed(*gSystem);
+    return access((gDir + "/rootfs/Windows/System32/ntdll.dll").c_str(), F_OK) == 0;
 }
 
-bool anyInstalled() {
-    for (const auto& s : wingsi::kSystems) {
-        if (installed(s)) return true;
-    }
-    return false;
-}
-
-void setActive(const System& s) {
-    gSystem = &s;
-    gActive = s.key;
-    if (gDir == "/data/wingsi") SetProperty("persist.wingsi.system", gActive);
-}
-
-// The one that starts is to be one that is there, where any is.
-void settleActive() {
-    gSystem = &wingsi::systemFor(gActive);
-    if (installed()) return;
-    for (const auto& s : wingsi::kSystems) {
-        if (installed(s)) {
-            setActive(s);
-            return;
-        }
-    }
+std::string windowsText() {
+    return std::string(wingsi::kWindowsName) + ", " + gLanguage->name;
 }
 
 std::vector<wingsi::Check> checks() {
-    // Before anything is installed, what the smallest system needs will do.
-    const long long needed = anyInstalled() ? gSystem->needed : wingsi::kLeastNeeded;
-    return wingsi::phoneChecks(gDir, sysDir(), needed);
+    return wingsi::phoneChecks(gDir);
 }
 
 void wifiScreen();
@@ -113,34 +81,9 @@ void installScreen();
 void developerScreen();
 void graphicsScreen();
 void powerSheet();
-void systemsScreen();
-void jailbreakScreen();
-bool iosInTheWay();
+void languageScreen();
+bool windowsInTheWay();
 std::string gigabytes(long long n);
-
-// What setup/jailbreak.go keeps, read for the screens: it alone writes it.
-struct Jailbreak {
-    bool installed = false;  // the bootstrap is in /var/jb, whole
-    bool on = false;         // it is used: the switch is on and it is installed
-    bool tweaks = false;
-};
-
-Jailbreak jailbreakState() {
-    Jailbreak j;
-    const std::string jb = gDir + "/root/private/var/jb";
-    j.installed = access((gDir + "/.sileo-installing").c_str(), F_OK) != 0 &&
-                  (access((jb + "/Library/dpkg/status").c_str(), F_OK) == 0 ||
-                   access((jb + "/.installed_dopamine").c_str(), F_OK) == 0);
-    std::string words;
-    android::base::ReadFileToString(gDir + "/jailbreak", &words);
-    const auto lines = android::base::Split(words, "\n");
-    auto has = [&lines](const char* w) {
-        return std::find(lines.begin(), lines.end(), w) != lines.end();
-    };
-    j.on = j.installed && has("on");
-    j.tweaks = j.on && has("tweaks");
-    return j;
-}
 
 // Where Developer Options and Graphics Driver lead back to.
 std::function<void()> gUp;
@@ -255,7 +198,7 @@ void wifiScreen() {
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* next = nullptr;
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
-        if (wingsi::wifiStatus().state == "online") systemsScreen();
+        if (wingsi::wifiStatus().state == "online") languageScreen();
     });
 
     auto shown = std::make_shared<std::string>("?");
@@ -292,7 +235,7 @@ void wifiScreen() {
     });
 }
 
-// ---- the firmware ----
+// ---- Windows ----
 
 std::string rounded(long long n) {
     char s[32];
@@ -301,89 +244,77 @@ std::string rounded(long long n) {
 }
 
 void startSetup() {
-    gSetup.start(sysDir(), gBin, gSystem->key);
+    gSetup.start(gDir, gBin, gLanguage->key);
 }
 
 void licenseScreen() {
-    auto p = ui::page("License", "Back", [] { systemsScreen(); });
-    const System& s = *gSystem;
+    auto p = ui::page("License Terms", "Back", [] { languageScreen(); });
     ui::paragraph(p.body,
-                  "The firmware is downloaded from Apple's servers and prepared once, on this "
-                  "device. It is Apple's software: by downloading it you agree to use it under "
-                  "Apple's license.",
+                  "Windows is downloaded from Microsoft's server and installed on this device. "
+                  "It is Microsoft's software, under the Microsoft Software License Terms "
+                  "(microsoft.com/useterms). You need your own Windows 11 license.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  std::string(s.name) + " " + s.version + " for " + s.device + " (" + s.build +
-                  "). Apple's software license agreements are "
-                  "at apple.com/legal/sla.\n\nwinGSI contains none of Apple's software and is "
-                  "not affiliated with Apple or Google.");
-    if (*s.note) ui::paragraph(p.body, s.note, ui::fonts().footnote, ui::kText);
+                  windowsText() + " (build " + wingsi::kWindowsBuild +
+                  ").\n\nwinGSI contains no Microsoft software and is not affiliated with "
+                  "Microsoft or Google.");
     ui::paragraph(p.body,
-                  "About " + rounded(s.download) + " is downloaded, and " + rounded(s.needed) +
+                  "About " + rounded(gLanguage->download) + " is downloaded, and " +
+                  rounded(wingsi::kNeeded) +
                   " of free storage is needed. Keep the device connected to power.",
                   ui::fonts().footnote);
-    ui::button(p.footer, "Agree and Download", [] {
-        if (iosInTheWay()) return;
+    ui::button(p.footer, "Accept and Install", [] {
+        if (windowsInTheWay()) return;
         startSetup();
         installScreen();
     });
     show(nullptr);
 }
 
-// ---- the systems ----
+// ---- the languages ----
 
-void chooseSystem(const System& s) {
-    if (installed(s)) {
-        if (s.key == gActive) {
-            gSystem = &s;
-            menuScreen();
-            return;
-        }
-        if (iosInTheWay()) return;
-        ui::confirm(std::string("Switch to ") + s.name + "?",
-                    "It starts from now on. The other systems stay installed.", "Switch", [&s] {
-                        setActive(s);
-                        menuScreen();
-                    });
-        return;
-    }
-    const long long have = wingsi::availableFor(gDir, wingsi::systemDir(gDir, s));
+void chooseLanguage(const Language& l) {
+    const long long have = wingsi::availableFor(gDir);
     // An unfinished install's files, and a replaced root's, are freed before it starts over:
     // wingsi-setup decides.
-    const std::string dir = wingsi::systemDir(gDir, s);
-    if (have < s.needed && access((dir + "/root.new").c_str(), F_OK) != 0 &&
-        access((dir + "/root.old").c_str(), F_OK) != 0) {
+    if (!installed() && have < wingsi::kNeeded &&
+        access((gDir + "/rootfs.new").c_str(), F_OK) != 0 &&
+        access((gDir + "/rootfs.old").c_str(), F_OK) != 0) {
         ui::confirm("Not Enough Storage",
-                    std::string(s.name) + " needs " + rounded(s.needed) + ", and " +
+                    "Windows needs " + rounded(wingsi::kNeeded) + ", and " +
                     rounded(have / 100000000 * 100000000) + " is free.",
                     "OK", [] {});
         return;
     }
-    gSystem = &s;
+    if (installed()) {
+        if (windowsInTheWay()) return;
+        ui::confirm(std::string("Install Windows in ") + l.name + "?",
+                    "This replaces the installed Windows: its programs, files and settings are "
+                    "erased.",
+                    "Erase and Install", [&l] {
+                        gLanguage = &l;
+                        licenseScreen();
+                    });
+        return;
+    }
+    gLanguage = &l;
     licenseScreen();
 }
 
-void systemsScreen() {
-    auto p = ui::page("Systems", gFirstRun ? "Back" : "Recovery", [] { home(); });
+void languageScreen() {
+    auto p = ui::page("Language", gFirstRun ? "Back" : "Recovery", [] {
+        if (gFirstRun) wifiScreen();
+        else menuScreen();
+    });
     ui::paragraph(p.body,
-                  "Each is installed beside the others, with its own apps and data. One runs "
-                  "at a time.",
+                  "Windows has the language of what is downloaded. To change it later, install "
+                  "Windows again.",
                   ui::fonts().footnote);
     lv_obj_t* c = ui::card(p.body);
-    for (const auto& s : wingsi::kSystems) {
-        std::error_code e;
-        const std::filesystem::path firmware = wingsi::systemDir(gDir, s) + "/firmware";
-        const bool begun = std::filesystem::exists(firmware, e) &&
-                           !std::filesystem::is_empty(firmware, e) && !e;
-        const std::string right = !installed(s)      ? begun ? "Unfinished" : LV_SYMBOL_RIGHT
-                                  : s.key == gActive ? "In Use"
-                                                     : "Installed";
-        ui::row(c, std::string(s.name) + " " + s.version, right, [&s] { chooseSystem(s); },
-                ui::kText, std::string(s.support) + " · needs " + rounded(s.needed));
+    for (const auto& l : wingsi::kLanguages) {
+        ui::row(c, l.name, LV_SYMBOL_RIGHT, [&l] { chooseLanguage(l); }, ui::kText,
+                rounded(l.download / 10000000 * 10000000));
     }
-    ui::paragraph(p.body,
-                  "Support levels are iDroid's. On winGSI only iOS has been run on a device.",
-                  ui::fonts().footnote);
     show(nullptr);
 }
 
@@ -395,19 +326,17 @@ std::string gigabytes(long long n) {
 
 void doneScreen() {
     auto p = ui::page("All Set");
-    const std::string name = gSystem->name;
-    ui::paragraph(p.body, name + " is installed. Its first start takes a few minutes.",
+    ui::paragraph(p.body, "Windows is installed. Its first start takes a few minutes.",
                   ui::fonts().body, ui::kText);
-    if (*gSystem->note) ui::paragraph(p.body, gSystem->note, ui::fonts().footnote, ui::kText);
     ui::paragraph(p.body,
                   "To come back to winGSI Recovery, press Volume Down while the device is "
                   "starting.");
-    ui::button(p.footer, "Start " + name, [] { gQuit = true; });
+    ui::button(p.footer, "Start Windows", [] { gQuit = true; });
     show(nullptr);
 }
 
 void installScreen() {
-    auto p = ui::page(std::string("Installing ") + gSystem->name);
+    auto p = ui::page("Installing Windows");
     lv_obj_t* what = ui::paragraph(p.body, "Connecting…", ui::fonts().bold, ui::kText);
     lv_obj_t* bar = lv_bar_create(p.body);
     lv_obj_set_size(bar, LV_PCT(100), ui::pt(6));
@@ -438,12 +367,8 @@ void installScreen() {
     show([what, bar, detail, problem, action, wifi] {
         gSetup.poll();
         if (gSetup.done) {
-            setActive(*gSystem);
-            // The guest's screen: 1170 wide, an iPhone 14's, and as tall as this one's shape.
-            if (!*gSystem->key && GetProperty("persist.wingsi.mode", "").empty() &&
-                gDir == "/data/wingsi") {
-                const int h = 1170 * gDisplay.height() / gDisplay.width() & ~1;
-                SetProperty("persist.wingsi.mode", "1170x" + std::to_string(h));
+            if (gDir == "/data/wingsi") {
+                SetProperty("persist.wingsi.language", gLanguage->key);
             }
             doneScreen();
             return;
@@ -452,7 +377,7 @@ void installScreen() {
         int value = lv_bar_get_value(bar);
         if (!gSetup.installing) {
             title = gSetup.step == "verify" ? "Verifying…"
-                                            : std::string("Downloading ") + gSystem->name + "…";
+                                            : "Downloading Windows…";
             if (gSetup.total > 0) {
                 value = static_cast<int>(gSetup.have * 1000 / gSetup.total);
                 info = gigabytes(gSetup.have) + " of " + gigabytes(gSetup.total);
@@ -465,23 +390,16 @@ void installScreen() {
                 }
             }
         } else {
-            title = std::string("Preparing ") + gSystem->name + "…";
+            title = "Installing Windows…";
             // Each step's share of the whole, roughly by how long it takes.
             static const struct { const char* name; int from, to; } kSteps[] = {
-                    {"system", 0, 620}, {"cryptex", 620, 900}, {"cache", 900, 930},
-                    {"registry", 930, 940}, {"data", 940, 1000},
-                    {"finish", 1000, 1000}};
+                    {"unpack", 0, 850}, {"programs", 850, 990}, {"finish", 1000, 1000}};
             for (const auto& s : kSteps) {
                 if (gSetup.step != s.name) continue;
-                double part = 0;
-                // The unpacking steps count bytes written; the others "n of t".
-                const double whole = gSetup.step == "system" ? gSystem->systemBytes
-                                                             : gSystem->cryptexBytes;
-                if (gSetup.step == "system" || gSetup.step == "cryptex") {
-                    part = std::min(1.0, gSetup.stepDone / whole);
-                } else if (gSetup.stepTotal > 0) {
-                    part = std::min(1.0, double(gSetup.stepDone) / gSetup.stepTotal);
-                }
+                const double part =
+                        gSetup.stepTotal > 0
+                                ? std::min(1.0, double(gSetup.stepDone) / gSetup.stepTotal)
+                                : 0;
                 value = s.from + static_cast<int>(part * (s.to - s.from));
                 info = std::string("Step: ") + s.name;
             }
@@ -525,10 +443,10 @@ void deviceRows(lv_obj_t* parent, std::function<void()> up) {
 
 void welcomeScreen() {
     auto p = ui::page("Welcome to winGSI");
-    ui::paragraph(p.body, "Apple's systems on this device, on Android's kernel.", ui::fonts().body, ui::kText);
+    ui::paragraph(p.body, "Windows 11 on this device, on Android's kernel.", ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  "Setting up takes three steps: joining a Wi-Fi network, downloading iOS or another "
-                  "system from Apple, and preparing it.");
+                  "Setting up takes three steps: joining a Wi-Fi network, choosing a language, and "
+                  "downloading Windows from Microsoft and installing it.");
     deviceRows(p.body, [] { welcomeScreen(); });
     ui::paragraph(p.body, "winGSI is based on iDroid.", ui::fonts().footnote);
     ui::button(p.footer, "Get Started", [] { checkScreen(); });
@@ -548,70 +466,46 @@ bool blocked(const std::vector<wingsi::Check>& checks) {
     return false;
 }
 
-// The GPU's answer, asked once a driver choice, in a thread: it takes some seconds.
-std::atomic<int> gGpu{0};  // 0 not asked, 1 asking, 2 answered
-std::atomic<bool> gGpuStale{false};  // the choice changed while asking
-wingsi::Check gGpuCheck;
-
-void askGpu() {
-    int none = 0;
-    if (!gGpu.compare_exchange_strong(none, 1)) return;
-    std::thread([] {
-        gGpuCheck = wingsi::gpuCheck(gDir, gBin);
-        gGpu = gGpuStale.exchange(false) ? 0 : 2;
-    }).detach();
-}
-
 void checkScreen() {
     auto p = ui::page("This Phone", gFirstRun ? "Back" : "Recovery", [] { home(); });
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* verdict = ui::paragraph(p.body, "", ui::fonts().footnote);
     lv_obj_t* missing = ui::paragraph(p.body, "", ui::fonts().footnote);
     deviceRows(p.body, [] { checkScreen(); });
-    lv_obj_t* next = nullptr;
-    if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
-        if (gGpu == 2 && !blocked(checks()) &&
-            gGpuCheck.level != wingsi::Level::kFail) {
-            wifiScreen();
-        }
-    });
-    auto shown = std::make_shared<int>(-1);
-    show([holder, verdict, missing, next, shown] {
-        askGpu();
-        if (*shown == gGpu) return;
-        *shown = gGpu;
-        auto found = checks();
-        const bool answered = *shown == 2;
-        found.push_back(answered ? gGpuCheck
-                                  : wingsi::Check{"Graphics", "Checking…", wingsi::Level::kOk});
-        lv_obj_clean(holder);
-        bool warned = false;
-        for (const auto& c : found) {
-            const bool fail = c.level == wingsi::Level::kFail;
-            warned |= c.level == wingsi::Level::kWarn;
-            ui::row(holder, c.name, fail ? LV_SYMBOL_CLOSE
-                                        : c.level == wingsi::Level::kWarn ? LV_SYMBOL_WARNING
-                                                                          : LV_SYMBOL_OK,
-                    nullptr, fail ? ui::kRed : ui::kText, c.result);
-        }
-        lv_label_set_text(missing, answered ? gGpuCheck.details.c_str() : "");
-        const bool stop = blocked(found) || (answered && gGpuCheck.level == wingsi::Level::kFail);
-        lv_label_set_text(verdict, stop       ? "This phone cannot run these systems."
-                                   : !answered ? ""
-                                   : warned    ? "It can run here, with the limits above."
-                                               : "This phone can run these systems.");
-        if (next) lv_obj_set_style_opa(next, answered && !stop ? LV_OPA_COVER : LV_OPA_30, 0);
-    });
+    const auto found = checks();
+    bool warned = false;
+    std::string details;
+    for (const auto& c : found) {
+        const bool fail = c.level == wingsi::Level::kFail;
+        warned |= c.level == wingsi::Level::kWarn;
+        if (!c.details.empty()) details += (details.empty() ? "" : "\n") + c.details;
+        ui::row(holder, c.name, fail ? LV_SYMBOL_CLOSE
+                                    : c.level == wingsi::Level::kWarn ? LV_SYMBOL_WARNING
+                                                                      : LV_SYMBOL_OK,
+                nullptr, fail ? ui::kRed : ui::kText, c.result);
+    }
+    const bool stop = blocked(found);
+    lv_label_set_text(missing, details.c_str());
+    lv_label_set_text(verdict, stop     ? "This phone cannot run Windows."
+                               : warned ? "It can run here, with the limits above."
+                                        : "This phone can run Windows.");
+    if (gFirstRun) {
+        lv_obj_t* next = ui::button(p.footer, "Continue", [] {
+            if (!blocked(checks())) wifiScreen();
+        });
+        if (stop) lv_obj_set_style_opa(next, LV_OPA_30, 0);
+    }
+    show(nullptr);
 }
 
 // ---- upkeep ----
 
-// Under iOS's feet nothing is removed. Recovery runs before iOS; this is for --show by hand.
-bool iosInTheWay() {
+// Under Windows's feet nothing is removed. Recovery runs before Windows; this is for --show by hand.
+bool windowsInTheWay() {
     if (gDir != "/data/wingsi" || GetProperty("init.svc.wingsi-kernel", "") != "running") {
         return false;
     }
-    ui::confirm("A System Is Running", "Restart and hold Volume Down, then try again.", "OK",
+    ui::confirm("Windows Is Running", "Restart and hold Volume Down, then try again.", "OK",
                 [] {});
     return true;
 }
@@ -629,7 +523,7 @@ long long bytesUnder(const std::string& path) {
     return total;
 }
 
-// Whether a part of gDir/name is a link: /data/wingsi is iDroid's user's to write, and we
+// Whether a part of gDir/name is a link: /data/wingsi is uid 2900's to write, and we
 // are root, so a link there must not lead a removal elsewhere.
 bool throughLink(const std::string& name) {
     for (size_t at = 0; at != std::string::npos;) {
@@ -659,11 +553,6 @@ void empty(const std::string& name) {
     }
 }
 
-// A name of the system's, as empty() takes it: from gDir.
-std::string own(const std::string& name) {
-    return *gSystem->key ? std::string(gSystem->key) + "/" + name : name;
-}
-
 // Removal of many gigabytes takes a while: in a thread, with the screen saying so.
 void working(const std::string& title, std::vector<std::string> names) {
     static std::atomic<bool> done;
@@ -671,11 +560,10 @@ void working(const std::string& title, std::vector<std::string> names) {
     auto p = ui::page(title);
     ui::paragraph(p.body, "This can take a few minutes. Keep the device on.");
     std::thread([names] {
-        // First, what says iOS is installed: one cut short must not look like a working iOS.
+        // First, what says Windows is installed: one cut short must not look like a working one.
         for (const auto& name : names) {
-            const bool root = name == "root" || android::base::EndsWith(name, "/root");
-            if (root && !throughLink(name + "/sbin")) {
-                unlink((gDir + "/" + name + "/sbin/launchd").c_str());
+            if (name == "rootfs" && !throughLink(name + "/Windows/System32")) {
+                unlink((gDir + "/rootfs/Windows/System32/ntdll.dll").c_str());
             }
         }
         for (const auto& name : names) empty(name);
@@ -684,109 +572,59 @@ void working(const std::string& title, std::vector<std::string> names) {
     }).detach();
     show([] {
         if (!done) return;
-        gFirstRun = !anyInstalled();
-        settleActive();
+        gFirstRun = !installed();
         home();
     });
 }
 
 void storageScreen() {
     auto p = ui::page("Storage", "Recovery", [] { menuScreen(); });
-    // Adding up iOS's half a million files takes a while: in a thread, filled in as it comes.
+    // Adding up Windows's files takes a while: in a thread, filled in as it comes.
     struct Sizes {
-        std::atomic<long long> downloads{-1}, caches{-1}, ios{-1};
+        std::atomic<long long> downloads{-1}, caches{-1}, windows{-1};
     };
     auto sizes = std::make_shared<Sizes>();
-    std::thread([sizes, data = gDir, dir = sysDir()] {
-        // Of every system: a paused one has no other way out.
-        long long left = 0;
-        for (const auto& s : wingsi::kSystems) {
-            for (const char* name : {"/firmware", "/root.new", "/root.old"}) {
-                left += bytesUnder(wingsi::systemDir(data, s) + name);
-            }
-        }
-        sizes->downloads = left + bytesUnder(data + "/sileo-download");
-        sizes->caches = bytesUnder(dir + "/gpu/.cache") + bytesUnder(dir + "/tmp");
-        sizes->ios = bytesUnder(dir + "/root") + bytesUnder(dir + "/disks");
+    std::thread([sizes, data = gDir] {
+        sizes->downloads = bytesUnder(data + "/download") + bytesUnder(data + "/rootfs.new") +
+                           bytesUnder(data + "/rootfs.old");
+        sizes->caches = bytesUnder(data + "/tmp");
+        sizes->windows = bytesUnder(data + "/rootfs");
     }).detach();
 
     lv_obj_t* first = ui::card(p.body);
     lv_obj_t* downloads = ui::row(first, "Delete Downloads", "…", [] {
         ui::confirm("Delete Downloads?",
-                    "Firmware downloaded so far, and an unfinished install, are removed.",
+                    "What is downloaded so far, and an unfinished install, are removed.",
                     "Delete",
-                    [] {
-                        std::vector<std::string> names;
-                        for (const auto& s : wingsi::kSystems) {
-                            const std::string in = *s.key ? std::string(s.key) + "/" : "";
-                            for (const char* name : {"firmware", "root.new", "root.old"}) {
-                                names.push_back(in + name);
-                            }
-                        }
-                        names.push_back("sileo-download");
-                        working("Deleting…", names);
-                    });
+                    [] { working("Deleting…", {"download", "rootfs.new", "rootfs.old"}); });
     });
-    lv_obj_t* caches = ui::row(first, "Clear Caches", "…", [] {
-        if (iosInTheWay()) return;
-        ui::confirm("Clear Caches?",
-                    "Compiled shaders and logs are removed. The next start of iOS is slower.",
-                    "Clear", [] {
-                        std::vector<std::string> names = {own("gpu/.cache"), "tmp"};
-                        if (*gSystem->key) names.push_back(own("tmp"));
-                        working("Clearing…", names);
-                    });
+    lv_obj_t* caches = ui::row(first, "Clear Logs", "…", [] {
+        if (windowsInTheWay()) return;
+        ui::confirm("Clear Logs?", "Logs and temporary files are removed.", "Clear",
+                    [] { working("Clearing…", {"tmp"}); });
     });
     lv_obj_t* second = ui::card(p.body);
-    const std::string name = gSystem->name;
-    lv_obj_t* ios = ui::row(second, "Erase " + name, "…", [name] {
-        if (iosInTheWay()) return;
-        ui::confirm("Erase " + name + "?",
-                    name + " and everything in it (apps, photos, accounts, settings) is removed. "
-                    "This cannot be undone.",
-                    "Erase", [name] {
-                        ui::confirm("Are You Sure?", "All of " + name + "'s data will be lost.",
-                                    "Erase " + name, [] {
+    lv_obj_t* windows = ui::row(second, "Erase Windows", "…", [] {
+        if (windowsInTheWay()) return;
+        ui::confirm("Erase Windows?",
+                    "Windows and everything in it (programs, files, accounts, settings) is "
+                    "removed. This cannot be undone.",
+                    "Erase", [] {
+                        ui::confirm("Are You Sure?", "All of Windows's data will be lost.",
+                                    "Erase Windows", [] {
                                         working("Erasing…",
-                                                {own("root"), own("disks"), own("root.new"),
-                                                 own("root.old"), own("tmp"), own("gpu/.cache")});
+                                                {"rootfs", "rootfs.new", "rootfs.old", "tmp"});
                                     });
                     });
     }, ui::kRed);
-    show([sizes, downloads, caches, ios] {
+    show([sizes, downloads, caches, windows] {
         auto fill = [](lv_obj_t* row, long long n) {
             if (n >= 0) lv_label_set_text(lv_obj_get_child(row, 0), gigabytes(n).c_str());
         };
         fill(downloads, sizes->downloads);
         fill(caches, sizes->caches);
-        fill(ios, sizes->ios);
+        fill(windows, sizes->windows);
     });
-}
-
-void reinstall(const std::string& question) {
-    if (iosInTheWay()) return;
-    ui::confirm(question, std::string("This erases all of ") + gSystem->name +
-                          "'s apps and data. The firmware is downloaded again.",
-                "Erase and Install", [] { licenseScreen(); });
-}
-
-void updateScreen() {
-    auto p = ui::page("Software Update", "Recovery", [] { menuScreen(); });
-    const wingsi::Firmware f = wingsi::installedFirmware(sysDir());
-    lv_obj_t* c = ui::card(p.body);
-    ui::row(c, "Installed", f.version.empty() ? "Unknown" : f.version + " (" + f.build + ")");
-    const std::string name = gSystem->name;
-    ui::row(c, "Available", std::string(gSystem->version) + " (" + gSystem->build + ")");
-    if (f.build == gSystem->build) {
-        ui::paragraph(p.body, name + " is up to date. Newer versions come with a newer winGSI.");
-    } else {
-        ui::paragraph(p.body,
-                      "Updating installs the new version from scratch: apps and data are not "
-                      "kept.");
-        ui::button(p.footer, "Update",
-                   [name] { reinstall("Update " + name + "?"); });
-    }
-    show(nullptr);
 }
 
 void powerSheet() {
@@ -797,171 +635,20 @@ void powerSheet() {
                         {"Power Off", [] { power("shutdown"); }}});
 }
 
-// The graphics driver (wingsi-gpuhost): the choice is kept, and the check made again with it.
+// How Direct3D draws (persist.wingsi.gpu): it takes effect at the next start of Windows.
 void graphicsScreen() {
     auto p = ui::page("Graphics Driver", "Back", [] { gUp(); });
-    const std::string set = GetProperty("persist.wingsi.gpu_driver", "");
-    const auto drivers = wingsi::gpuDrivers(gBin);
+    const bool off = GetProperty("persist.wingsi.gpu", "") == "0";
     lv_obj_t* c = ui::card(p.body);
-    for (const auto& d : drivers) {
-        const bool on = set == d || (d == "auto" && set.empty());
-        ui::row(c, wingsi::gpuDriverName(d), on ? LV_SYMBOL_OK : "", [d] {
-            SetProperty("persist.wingsi.gpu_driver", d == "auto" ? "" : d);
-            unlink((gDir + "/gpu-driver").c_str());
-            // Asked again with the new choice, after the one that is running where one is.
-            gGpuStale = gGpu == 1;
-            int answered = 2;
-            gGpu.compare_exchange_strong(answered, 0);
-            checkScreen();
-        }, ui::kText, d == "auto" ? "The phone's own, else one below"
-                      : d == "system" ? "Only the one the phone came with"
-                                      : "Mesa's, bundled with winGSI");
-    }
-    ui::paragraph(p.body,
-                  "A bundled driver is for phones whose own cannot draw for iOS. It takes "
-                  "effect at the next start of iOS.",
-                  ui::fonts().footnote);
-    show(nullptr);
-}
-
-// ---- the jailbreak ----
-
-// wingsi-setup -jailbreak `mode`, its progress and its errors; then the jailbreak's screen.
-void jailbreakRun(const std::string& mode) {
-    const bool installing = mode == "install";
-    auto p = ui::page(installing ? "Jailbreaking" : "Jailbreak");
-    lv_obj_t* what = ui::paragraph(p.body, "Starting…", ui::fonts().bold, ui::kText);
-    lv_obj_t* bar = lv_bar_create(p.body);
-    lv_obj_set_size(bar, LV_PCT(100), ui::pt(6));
-    lv_bar_set_range(bar, 0, 1000);
-    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kSeparator), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kBlue), LV_PART_INDICATOR);
-    if (!installing) lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_t* detail = ui::paragraph(p.body, "");
-    lv_obj_t* problem = ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed);
-    static std::string current;
-    current = mode;
-    lv_obj_t* retry = ui::button(p.footer, "Try Again", [] {
-        if (!gSetup.running()) jailbreakRun(std::string(current));
-    });
-    lv_obj_t* back = ui::button(p.footer, "Cancel", [] {
-        // What is half done is finished by the next try.
-        gSetup.stop();
-        jailbreakScreen();
-    }, false);
-
-    gSetup.jailbreak(gDir, gBin, mode);
-    show([what, bar, detail, problem, retry, back] {
-        gSetup.poll();
-        if (gSetup.done) {
-            jailbreakScreen();
-            return;
-        }
-        if (gSetup.step == "jailbreak") {
-            lv_label_set_text(what, "Installing…");
-            lv_bar_set_value(bar, 1000, LV_ANIM_OFF);
-            lv_label_set_text(detail, "This can take a minute. Keep the device on.");
-        } else if (gSetup.total > 0) {
-            lv_label_set_text(what, "Downloading…");
-            lv_bar_set_value(bar, static_cast<int>(gSetup.have * 1000 / gSetup.total), LV_ANIM_OFF);
-            char s[64];
-            snprintf(s, sizeof(s), "%.1f of %.1f MB", gSetup.have / 1e6, gSetup.total / 1e6);
-            lv_label_set_text(detail, s);
-        }
-        const bool failed = !gSetup.running();
-        if (failed) {
-            lv_label_set_text(what, "Not Done");
-            lv_label_set_text(problem, gSetup.error.c_str());
-            lv_label_set_text(lv_obj_get_child(back, 0), "Back");
-            lv_obj_remove_flag(retry, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(retry, LV_OBJ_FLAG_HIDDEN);
-        }
-    });
-}
-
-void jailbreakScreen() {
-    auto p = ui::page("Jailbreak", "Recovery", [] { menuScreen(); });
-    const Jailbreak j = jailbreakState();
-    ui::paragraph(p.body,
-                  "iDroid's jailbreak: Procursus's rootless bootstrap (command line tools, "
-                  "dpkg and apt) and the Sileo app store, in /var/jb.",
-                  ui::fonts().body, ui::kText);
-
-    // ikernel leaves it when SpringBoard kept crashing with tweaks, and it started without.
-    // Read as SafeModeNotice.java reads it.
-    std::string note;
-    if (android::base::ReadFileToString(gDir + "/root/private/var/idroid/safe-mode.txt", &note)) {
-        std::string culprit;
-        bool exact = false;
-        for (const auto& line : android::base::Split(note, "\n")) {
-            if (android::base::StartsWith(line, "culprit=")) {
-                culprit = android::base::Trim(line.substr(8));
-            } else if (android::base::StartsWith(line, "exact=")) {
-                exact = android::base::Trim(line.substr(6)) == "1";
-            }
-        }
-        ui::paragraph(p.body,
-                      "SpringBoard crashed repeatedly with tweaks, so it was started without them." +
-                              (culprit.empty() || culprit == "unknown"
-                                       ? std::string(" Remove recently installed tweaks in Sileo.")
-                                       : std::string(exact ? "\nSuspected tweak: "
-                                                           : "\nLoaded tweaks: ") + culprit),
-                      ui::fonts().footnote, ui::kRed);
-    }
-
-    if (j.on) {
-        lv_obj_t* c = ui::card(p.body);
-        ui::row(c, "Jailbreak", "On");
-        ui::row(c, "Tweak Injection", j.tweaks ? "On" : "Off", [on = j.tweaks] {
-            if (iosInTheWay()) return;
-            if (on) {
-                jailbreakRun("no-tweaks");
-                return;
-            }
-            ui::confirm("Enable Tweak Injection?",
-                        "Tweaks run inside SpringBoard, apps and system daemons. They can read "
-                        "or change your data, cause crashes, or keep iOS from starting. Install "
-                        "only tweaks you trust that support this iOS version. To recover, turn "
-                        "this off here and remove the tweak in Sileo.",
-                        "Enable", [] { jailbreakRun("tweaks"); });
-        });
-        ui::paragraph(p.body,
-                      "Tweaks load only with an injector and tweaks installed from Sileo.",
-                      ui::fonts().footnote);
-        ui::button(p.footer, "Turn Off Jailbreak", [] {
-            if (iosInTheWay()) return;
-            ui::confirm("Turn Off Jailbreak?",
-                        "As in iDroid, installed packages and icons stay in iOS. Only "
-                        "reinstalling iOS removes them.",
-                        "Turn Off", [] { jailbreakRun("off"); });
-        }, false);
-    } else {
-        ui::paragraph(p.body,
-                      j.installed
-                              ? "It is installed and turned off. Turning it on uses what is "
-                                "there, without restoring removed packages."
-                              : "Sileo and the bootstrap are not part of winGSI: about 23 MB is "
-                                "downloaded from their projects (github.com/Sileo and "
-                                "apt.procurs.us), under their own licenses.");
-        ui::paragraph(p.body,
-                      "For educational use only. Only install packages you trust: they can run "
-                      "scripts and modify iOS's files. Apps may notice the jailbreak.",
-                      ui::fonts().footnote);
-        ui::button(p.footer, j.installed ? "Turn On Jailbreak" : "Jailbreak",
-                   [there = j.installed] {
-            if (iosInTheWay()) return;
-            if (!there && wingsi::wifiStatus().state != "online") {
-                ui::confirm("No Network", "Join a Wi-Fi network first, then try again.", "Wi-Fi",
-                            [] { wifiScreen(); });
-                return;
-            }
-            ui::confirm("Jailbreak iOS?",
-                        "This changes the installed iOS. It takes effect when iOS starts.",
-                        "Jailbreak", [] { jailbreakRun("install"); });
-        });
-    }
+    auto choose = [](const char* value) {
+        SetProperty("persist.wingsi.gpu", value);
+        lv_async_call([](void*) { graphicsScreen(); }, nullptr);
+    };
+    ui::row(c, "Automatic", off ? "" : LV_SYMBOL_OK, [choose] { choose(""); }, ui::kText,
+            "The phone's GPU, where it can");
+    ui::row(c, "Off (software rendering)", off ? LV_SYMBOL_OK : "", [choose] { choose("0"); },
+            ui::kText, "Direct3D uses the processor");
+    ui::paragraph(p.body, "It takes effect at the next start of Windows.", ui::fonts().footnote);
     show(nullptr);
 }
 
@@ -1058,29 +745,14 @@ void developerScreen() {
 }
 
 void menuScreen() {
-    gSystem = &wingsi::systemFor(gActive);
     auto p = ui::page("winGSI Recovery");
     lv_obj_t* first = ui::card(p.body);
     lv_obj_t* wifi = ui::row(first, "Wi-Fi", LV_SYMBOL_RIGHT, [] { wifiScreen(); }, ui::kText,
                              " ");
     lv_obj_t* second = ui::card(p.body);
-    const std::string name = gSystem->name;
-    ui::row(second, "Systems", LV_SYMBOL_RIGHT, [] { systemsScreen(); }, ui::kText,
-            installed() ? name + " is in use" : "iOS, iPadOS, macOS, watchOS, tvOS, HomeView");
-    if (installed()) {
-        const wingsi::Firmware f = wingsi::installedFirmware(sysDir());
-        ui::row(second, "Software Update", LV_SYMBOL_RIGHT, [] { updateScreen(); }, ui::kText,
-                f.build == gSystem->build ? name + " " + f.version
-                                          : name + " " + gSystem->version + " is available");
-        ui::row(second, "Reinstall " + name, LV_SYMBOL_RIGHT,
-                [name] { reinstall("Reinstall " + name + "?"); });
-    }
-    // iDroid offers it for the iPhone's iOS alone.
-    if (installed() && !*gSystem->key) {
-        const Jailbreak j = jailbreakState();
-        ui::row(second, "Jailbreak", LV_SYMBOL_RIGHT, [] { jailbreakScreen(); }, ui::kText,
-                j.on ? j.tweaks ? "On, with tweak injection" : "On" : "Off");
-    }
+    ui::row(second, installed() ? "Reinstall Windows" : "Install Windows", LV_SYMBOL_RIGHT,
+            [] { languageScreen(); }, ui::kText,
+            installed() ? windowsText() + " is installed" : wingsi::kWindowsName);
     lv_obj_t* third = ui::card(p.body);
     ui::row(third, "Storage", LV_SYMBOL_RIGHT, [] { storageScreen(); });
     ui::row(third, "Check This Phone", LV_SYMBOL_RIGHT, [] { checkScreen(); });
@@ -1097,7 +769,7 @@ void menuScreen() {
                   "winGSI is based on iDroid. It is not made or endorsed by the iDroid project.",
                   ui::fonts().footnote);
     if (installed() && !blocked(checks())) {
-        ui::button(p.footer, "Start " + name, [] { gQuit = true; });
+        ui::button(p.footer, "Start Windows", [] { gQuit = true; });
     }
     show([wifi] {
         const WifiStatus s = wingsi::wifiStatus();
@@ -1174,9 +846,8 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     // For testing from adb: setprop wingsi.recovery.show 1.
     forced |= GetProperty("wingsi.recovery.show", "") == "1";
-    if (gDir == "/data/wingsi") gActive = wingsi::systemFor(GetProperty("persist.wingsi.system", "")).key;
-    settleActive();
-    gFirstRun = !anyInstalled();
+    gLanguage = &wingsi::languageFor(GetProperty("persist.wingsi.language", ""));
+    gFirstRun = !installed();
     // Opened first, so that a press while the screen is coming up counts.
     if (!logo) gInput.open(1, 1);
     // The logo lies under the recovery screen: it is what shows once that has ended.
@@ -1195,7 +866,7 @@ int main(int argc, char** argv) {
     lv_indev_set_read_cb(touch, readTouch);
     if (!ui::init(gDisplay.width(), gDisplay.height(), gFonts.c_str())) return 1;
     if (logo) {
-        // Until iOS has drawn (wingsi-display) or the menu is up; never for good.
+        // Until Windows has drawn (wingsi-display) or the menu is up; never for good.
         drawName();
         lv_refr_now(nullptr);
         const uint32_t start = millis();
@@ -1204,7 +875,7 @@ int main(int argc, char** argv) {
         gDisplay.close();
         return 0;
     }
-    // iOS is not started on a phone that would not run it.
+    // Windows is not started on a phone that would not run it.
     const bool unfit = !gFirstRun && blocked(checks());
     if (!gFirstRun && !forced && !unfit && !recoveryAsked()) {
         gDisplay.close();
