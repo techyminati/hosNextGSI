@@ -10,7 +10,6 @@
 #include <dirent.h>
 #include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <net/if.h>
 #include <netdb.h>
 #include <poll.h>
@@ -258,49 +257,6 @@ bool startSupplicant() {
     return false;
 }
 
-// ---- what iOS is told of the network ----
-
-// ikernel reads two files beside the root, which the app's NetworkLink writes where there is
-// a framework: network-v4, one 16-byte record per address (address, mask, gateway, flags; all
-// network order), and network-dns, one server a line. It trusts them while their writer holds
-// a write lock on network-dns.lock. An empty pair says there is no network.
-constexpr char kGuestDir[] = "/data/wingsi";
-constexpr uint32_t kDefaultRoute = 1, kWifi = 2, kTransportKnown = 4, kCostKnown = 32;
-constexpr uid_t kIdroidUid = 2900;
-
-void publishFile(const std::string& name, const std::string& content) {
-    const std::string path = kGuestDir + "/"s + name, tmp = path + ".tmp";
-    unlink(tmp.c_str());
-    if (!android::base::WriteStringToFile(content, tmp, 0644, kIdroidUid, kIdroidUid) ||
-        rename(tmp.c_str(), path.c_str()) != 0) {
-        ALOGW("%s: %s", path.c_str(), strerror(errno));
-        unlink(path.c_str());
-    }
-}
-
-void publish(const std::string& v4, const std::string& dns) {
-    publishFile("network-dns", dns);
-    publishFile("network-v4", v4);
-}
-
-void lockPublication() {
-    const std::string path = kGuestDir + "/network-dns.lock"s;
-    static int fd = -1;  // held for as long as this process lives
-    // Not through a link: the directory is iDroid's user's, and the file is given to it.
-    fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
-    struct flock lock {};
-    lock.l_type = F_WRLCK;
-    lock.l_whence = SEEK_SET;
-    if (fd < 0 || fchown(fd, kIdroidUid, kIdroidUid) != 0) {
-        ALOGW("%s: %s", path.c_str(), strerror(errno));
-    } else if (fcntl(fd, F_SETLK, &lock) != 0) {
-        // wingsi-cellular has it, from while we did not run: ours once it lets go.
-        std::thread([lock]() mutable {
-            while (fcntl(fd, F_SETLKW, &lock) != 0 && errno == EINTR) {}
-        }).detach();
-    }
-}
-
 // ---- the network ----
 
 android::sp<android::net::INetd> netd() {
@@ -338,7 +294,6 @@ void defaultRule(const std::string& table) {
 
 void netDown() {
     defaultRule("");
-    publish("", "");
     auto n = netd();
     if (n) n->networkDestroy(kNetId);
     ifc_clear_addresses(gIface.c_str());
@@ -393,14 +348,6 @@ bool netUp(uint32_t address, uint32_t gateway, uint32_t prefix, uint32_t dns1, u
         ALOGE("resolver: %s", s.toString8().c_str());
         return false;
     }
-    const uint32_t flags = htonl(kDefaultRoute | kWifi | kTransportKnown | kCostKnown |
-                                 if_nametoindex(gIface.c_str()) << 8);
-    std::string v4, dns;
-    for (uint32_t word : {address, mask, gateway, flags}) {
-        v4.append(reinterpret_cast<const char*>(&word), sizeof(word));
-    }
-    for (const auto& server : p.servers) dns += server + "\n";
-    publish(v4, dns);
     return true;
 }
 
@@ -797,8 +744,6 @@ int listenSocket() {
 
 int main() {
     signal(SIGPIPE, SIG_IGN);
-    lockPublication();
-    publish("", "");
     ABinderProcess_setThreadPoolMaxThreadCount(1);
     ABinderProcess_startThreadPool();
     const int server = listenSocket();
