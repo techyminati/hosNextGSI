@@ -330,6 +330,8 @@ int Host::run() {
                 mSession.close();
                 mTouch->cancel();
                 mAwake = false;
+                mPictured = false;  // the screen stays on until there is a new picture
+                activity();
                 mRetry = now() + 200;
                 setPower(true);
             }
