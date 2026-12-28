@@ -12,6 +12,9 @@ It runs `wingsi-setup` (not in this directory) to download Windows from Microsof
 winGSI contains no Microsoft software, is not affiliated with Microsoft, and needs a Windows 11
 license of your own.
 
+The UI has a Metro-style look: tiles, drawn with LVGL, set in the Selawik font. It has an About
+page with the credits and the license (see `CREDITS.md` at the top of the repo).
+
 First run: device check, Wi-Fi, language (`ui/windows.h`), license terms, download and install.
 Later boots show "Press Volume Down for Recovery" for four seconds. The menu has Wi-Fi,
 reinstall, storage, the phone check, graphics driver (`persist.wingsi.gpu`), developer options
