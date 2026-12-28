@@ -9,7 +9,7 @@ namespace {
 
 float gScale = 1;
 Fonts gFonts;
-std::string gRegular, gSemiBold, gBold;  // the font files, which tiny_ttf reads in place
+std::string gRegular, gSemiBold, gLight;  // the font files, which tiny_ttf reads in place
 
 lv_font_t* font(const std::string& data, float points) {
     lv_font_t* f = lv_tiny_ttf_create_data(data.data(), data.size(), pt(points));
@@ -27,9 +27,56 @@ lv_obj_t* column(lv_obj_t* parent, float gap) {
     plain(o);
     lv_obj_set_size(o, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(o, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_row(o, pt(gap), 0);
     return o;
+}
+
+// Metro's motion: what is new comes in from the right and slows down.
+void slideIn(lv_obj_t* o, int delay) {
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_values(&a, pt(56), 0);
+    lv_anim_set_duration(&a, 260);
+    lv_anim_set_delay(&a, delay);
+    lv_anim_set_early_apply(&a, true);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&a, [](void* var, int32_t x) {
+        lv_obj_set_style_translate_x(static_cast<lv_obj_t*>(var), x, 0);
+    });
+    lv_anim_start(&a);
+}
+
+// A pressed tile or button gives way a little.
+void press(lv_obj_t* o) {
+    lv_obj_set_style_transform_width(o, -pt(3), LV_STATE_PRESSED);
+    lv_obj_set_style_transform_height(o, -pt(3), LV_STATE_PRESSED);
+}
+
+// The band of a question or of choices, across the whole screen, over a dark one.
+lv_obj_t* band(lv_obj_t* parent, lv_align_t where, lv_obj_t** dim) {
+    lv_obj_t* d = lv_obj_create(parent);
+    plain(d);
+    lv_obj_add_flag(d, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_add_flag(d, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(d, lv_display_get_horizontal_resolution(nullptr),
+                    lv_display_get_vertical_resolution(nullptr));
+    lv_obj_set_style_bg_color(d, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(d, LV_OPA_60, 0);
+    lv_obj_t* box = column(d, 12);
+    lv_obj_align(box, where, 0, 0);
+    lv_obj_set_style_bg_color(box, lv_color_hex(kCard), 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_side(
+            box, where == LV_ALIGN_BOTTOM_MID ? LV_BORDER_SIDE_TOP : LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(box, pt(3), 0);
+    lv_obj_set_style_border_color(box, lv_color_hex(kAccent), 0);
+    lv_obj_set_style_pad_hor(box, pt(20), 0);
+    lv_obj_set_style_pad_bottom(box, pt(24), 0);
+    lv_obj_set_style_pad_top(box, pt(where == LV_ALIGN_TOP_MID ? 56 : 24), 0);
+    *dim = d;
+    return box;
 }
 
 }  // namespace
@@ -47,15 +94,15 @@ bool init(int width, int height, const char* fontDir) {
     // A screen that is not tall, a tablet's, goes by its height.
     if (height / gScale < 720) gScale = height / 720.0f;
     const std::string dir = fontDir;
-    if (!android::base::ReadFileToString(dir + "/Inter-Regular.ttf", &gRegular) ||
-        !android::base::ReadFileToString(dir + "/Inter-SemiBold.ttf", &gSemiBold) ||
-        !android::base::ReadFileToString(dir + "/Inter-Bold.ttf", &gBold)) {
+    if (!android::base::ReadFileToString(dir + "/Selawik-Regular.ttf", &gRegular) ||
+        !android::base::ReadFileToString(dir + "/Selawik-Semibold.ttf", &gSemiBold) ||
+        !android::base::ReadFileToString(dir + "/Selawik-Light.ttf", &gLight)) {
         ALOGE("no fonts in %s", fontDir);
         return false;
     }
     lv_display_set_dpi(lv_display_get_default(), static_cast<int>(160 * gScale));
-    gFonts = {font(gBold, 34),    font(gSemiBold, 20), font(gRegular, 17),
-              font(gSemiBold, 17), font(gRegular, 13),  font(gRegular, 23)};
+    gFonts = {font(gLight, 84),    font(gLight, 44),   font(gLight, 28), font(gRegular, 17),
+              font(gSemiBold, 17), font(gRegular, 14), font(gRegular, 23)};
     return gFonts.largeTitle && gFonts.key;
 }
 
@@ -91,7 +138,6 @@ lv_obj_t* paragraph(lv_obj_t* parent, const std::string& text, const lv_font_t* 
     lv_obj_t* l = label(parent, text, f ? f : gFonts.body, color);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_width(l, LV_PCT(100));
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_line_space(l, pt(3), 0);
     return l;
 }
@@ -103,32 +149,53 @@ Page page(const std::string& title, const std::string& back, std::function<void(
     lv_obj_set_style_bg_color(s, lv_color_hex(kBackground), 0);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
     lv_obj_set_flex_flow(s, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_hor(s, pt(16), 0);
+    lv_obj_set_style_pad_hor(s, pt(20), 0);
 
     lv_obj_t* bar = lv_obj_create(s);
     plain(bar);
-    lv_obj_set_size(bar, LV_PCT(100), pt(92));
-    if (!back.empty()) {
-        lv_obj_t* b = label(bar, LV_SYMBOL_LEFT "  " + back, gFonts.body, kBlue);
-        lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, 0, -pt(8));
-        lv_obj_set_ext_click_area(b, pt(20));
+    lv_obj_set_size(bar, LV_PCT(100), pt(100));
+    if (back.empty()) {
+        lv_obj_align(label(bar, "WINGSI", gFonts.bold, kText), LV_ALIGN_BOTTOM_LEFT, 0, -pt(10));
+    } else {
+        // Windows 8's: an arrow in a ring, and where it leads.
+        lv_obj_t* b = lv_obj_create(bar);
+        plain(b);
+        lv_obj_set_size(b, pt(40), pt(40));
+        lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, 0, -pt(6));
+        lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(b, pt(2), 0);
+        lv_obj_set_style_border_color(b, lv_color_hex(kText), 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(kAccent), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+        lv_obj_set_ext_click_area(b, pt(14));
+        lv_obj_center(label(b, LV_SYMBOL_LEFT, gFonts.body, kText));
+        lv_obj_t* to = label(bar, back, gFonts.body, kSecondary);
+        lv_obj_align_to(to, b, LV_ALIGN_OUT_RIGHT_MID, pt(12), 0);
         onClick(b, std::move(onBack));
     }
 
     lv_obj_t* t = label(s, title, gFonts.largeTitle, kText);
     lv_label_set_long_mode(t, LV_LABEL_LONG_MODE_WRAP);
     lv_obj_set_width(t, LV_PCT(100));
-    lv_obj_set_style_pad_bottom(t, pt(12), 0);
+    lv_obj_set_style_pad_bottom(t, pt(18), 0);
 
-    lv_obj_t* body = column(s, 14);
+    lv_obj_t* body = column(s, 16);
     lv_obj_set_flex_grow(body, 1);
     lv_obj_add_flag(body, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(body, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_OFF);
 
-    lv_obj_t* footer = column(s, 6);
-    lv_obj_set_style_pad_top(footer, pt(10), 0);
-    lv_obj_set_style_pad_bottom(footer, pt(28), 0);
+    lv_obj_t* footer = column(s, 10);
+    lv_obj_set_style_pad_top(footer, pt(12), 0);
+    lv_obj_set_style_pad_bottom(footer, pt(32), 0);
+
+    // Not for a screen that is only drawn anew, as after a setting has changed.
+    static std::string last;
+    if (title != last) {
+        slideIn(t, 0);
+        slideIn(body, 40);
+    }
+    last = title;
 
     lv_screen_load(s);
     // Not at once: an event of the old screen's may be running.
@@ -140,8 +207,7 @@ lv_obj_t* card(lv_obj_t* parent) {
     lv_obj_t* c = column(parent, 0);
     lv_obj_set_style_bg_color(c, lv_color_hex(kCard), 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(c, pt(12), 0);
-    lv_obj_set_style_pad_left(c, pt(16), 0);
+    lv_obj_set_style_pad_left(c, pt(14), 0);
     return c;
 }
 
@@ -149,7 +215,7 @@ lv_obj_t* row(lv_obj_t* c, const std::string& left, const std::string& right,
               std::function<void()> onTap, uint32_t color, const std::string& detail) {
     lv_obj_t* r = lv_obj_create(c);
     plain(r);
-    lv_obj_set_size(r, LV_PCT(100), pt(detail.empty() ? 48 : 60));
+    lv_obj_set_size(r, LV_PCT(100), pt(detail.empty() ? 52 : 64));
     lv_obj_set_style_pad_right(r, pt(16), 0);
     if (lv_obj_get_index(r) > 0) {
         lv_obj_set_style_border_side(r, LV_BORDER_SIDE_TOP, 0);
@@ -169,8 +235,8 @@ lv_obj_t* row(lv_obj_t* c, const std::string& left, const std::string& right,
         lv_obj_align(label(r, detail, gFonts.footnote, kSecondary), LV_ALIGN_LEFT_MID, 0, pt(13));
     }
     if (onTap) {
-        lv_obj_set_style_bg_color(r, lv_color_hex(kSeparator), LV_STATE_PRESSED);
-        lv_obj_set_style_bg_opa(r, LV_OPA_50, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(r, lv_color_hex(kAccent), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_PRESSED);
         onClick(r, std::move(onTap));
     }
     return r;
@@ -181,40 +247,66 @@ lv_obj_t* button(lv_obj_t* parent, const std::string& text, std::function<void()
     lv_obj_t* b = lv_obj_create(parent);
     plain(b);
     lv_obj_set_size(b, LV_PCT(100), pt(50));
-    lv_obj_set_style_radius(b, pt(14), 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(kBlue), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(kAccent), 0);
     lv_obj_set_style_bg_opa(b, filled ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
-    lv_obj_set_style_opa(b, LV_OPA_60, LV_STATE_PRESSED);
-    lv_obj_center(label(b, text, filled ? gFonts.bold : gFonts.body, filled ? 0xFFFFFF : kBlue));
+    lv_obj_set_style_border_width(b, filled ? 0 : pt(2), 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(kText), 0);
+    press(b);
+    lv_obj_center(label(b, text, gFonts.bold, 0xFFFFFF));
     onClick(b, std::move(onTap));
     return b;
 }
 
+lv_obj_t* tiles(lv_obj_t* parent) {
+    lv_obj_t* t = lv_obj_create(parent);
+    plain(t);
+    lv_obj_set_size(t, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(t, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_gap(t, pt(8), 0);
+    return t;
+}
+
+lv_obj_t* tile(lv_obj_t* parent, const Tile& t, std::function<void()> onTap) {
+    lv_obj_update_layout(parent);
+    const int all = lv_obj_get_content_width(parent), half = (all - pt(8)) / 2;
+    lv_obj_t* o = lv_obj_create(parent);
+    plain(o);
+    lv_obj_set_size(o, t.wide ? all : half, pt(118));
+    lv_obj_set_style_bg_color(o, lv_color_hex(t.color), 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(o, pt(12), 0);
+    press(o);
+    // The symbols are of the font that carries them.
+    lv_obj_align(label(o, t.symbol, gFonts.title, 0xFFFFFF), LV_ALIGN_TOP_LEFT, 0, 0);
+    const int width = (t.wide ? all : half) - pt(24);
+    lv_obj_t* detail = nullptr;
+    auto line = [&](const std::string& text, const lv_font_t* f, int up) {
+        lv_obj_t* l = label(o, text, f, 0xFFFFFF);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_size(l, width, lv_font_get_line_height(f));
+        lv_obj_align(l, LV_ALIGN_BOTTOM_LEFT, 0, -up);
+        return l;
+    };
+    const int below = lv_font_get_line_height(gFonts.footnote);
+    line(t.title, gFonts.bold, t.detail.empty() ? 0 : below);
+    detail = line(t.detail, gFonts.footnote, 0);
+    if (t.detail.empty()) lv_obj_add_flag(detail, LV_OBJ_FLAG_HIDDEN);
+    onClick(o, std::move(onTap));
+    return o;
+}
+
 void confirm(const std::string& title, const std::string& message, const std::string& action,
-             std::function<void()> onYes) {
-    lv_obj_t* dim = lv_obj_create(lv_screen_active());
-    plain(dim);
-    lv_obj_add_flag(dim, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_IGNORE_LAYOUT |
-                                                    LV_OBJ_FLAG_CLICKABLE));
-    lv_obj_set_size(dim, lv_display_get_horizontal_resolution(nullptr),
-                    lv_display_get_vertical_resolution(nullptr));
-    lv_obj_set_pos(dim, -pt(16), 0);
-    lv_obj_set_style_bg_color(dim, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(dim, LV_OPA_40, 0);
-    lv_obj_t* box = column(dim, 10);
-    lv_obj_set_width(box, pt(300));
-    lv_obj_center(box);
-    lv_obj_set_style_bg_color(box, lv_color_hex(kCard), 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(box, pt(14), 0);
-    lv_obj_set_style_pad_all(box, pt(18), 0);
-    paragraph(box, title, gFonts.bold, kText);
-    paragraph(box, message, gFonts.footnote, kText);
+             std::function<void()> onYes, bool danger) {
+    lv_obj_t* dim;
+    lv_obj_t* box = band(lv_screen_active(), LV_ALIGN_TOP_MID, &dim);
+    lv_obj_set_pos(dim, -pt(20), 0);  // over the page's margin
+    paragraph(box, title, gFonts.title, kText);
+    paragraph(box, message, gFonts.body, kText);
     lv_obj_t* yes = button(box, action, [dim, onYes] {
         lv_obj_delete_async(dim);
         onYes();
     });
-    lv_obj_set_style_bg_color(yes, lv_color_hex(kRed), 0);
+    if (danger) lv_obj_set_style_bg_color(yes, lv_color_hex(kDanger), 0);
     button(box, "Cancel", [dim] { lv_obj_delete_async(dim); }, false);
 }
 
@@ -225,23 +317,12 @@ void sheet(const std::string& title, const std::vector<Choice>& choices) {
         open = nullptr;
         return;
     }
-    lv_obj_t* dim = lv_obj_create(lv_layer_top());
-    open = dim;
-    plain(dim);
-    lv_obj_add_flag(dim, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(dim, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_style_bg_color(dim, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(dim, LV_OPA_40, 0);
-    lv_obj_t* box = column(dim, 8);
-    lv_obj_set_width(box, pt(300));
-    lv_obj_center(box);
-    lv_obj_set_style_bg_color(box, lv_color_hex(kCard), 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(box, pt(14), 0);
-    lv_obj_set_style_pad_all(box, pt(18), 0);
-    paragraph(box, title, gFonts.bold, kText);
+    lv_obj_t* box = band(lv_layer_top(), LV_ALIGN_BOTTOM_MID, &open);
+    paragraph(box, title, gFonts.title, kText);
+    lv_obj_t* list = card(box);
+    lv_obj_set_style_pad_left(list, 0, 0);
     for (const auto& c : choices) {
-        button(box, c.label, [chosen = c.chosen] {
+        row(list, c.label, "", [chosen = c.chosen] {
             sheet("", {});
             chosen();
         });
