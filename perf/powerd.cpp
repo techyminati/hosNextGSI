@@ -98,13 +98,14 @@ static std::vector<pollfd> touchscreens() {
     return fds;
 }
 
-static std::string comm(const std::string& proc) {
-    char name[32] = {};
-    FILE* f = fopen((proc + "/comm").c_str(), "re");
-    if (!f) return "";
-    if (fgets(name, sizeof(name), f)) name[strcspn(name, "\n")] = 0;
-    fclose(f);
-    return name;
+// The file a process runs, without its directory. Not its comm: PocketNT starts programs as
+// /proc/self/exe, which leaves "exe" there.
+static std::string program(const std::string& proc) {
+    char path[256];
+    const ssize_t n = readlink((proc + "/exe").c_str(), path, sizeof(path));
+    if (n <= 0) return "";
+    const std::string file(path, n);
+    return file.substr(file.rfind('/') + 1);
 }
 
 // The processes with these names.
@@ -115,7 +116,7 @@ static std::vector<int32_t> processes(const std::vector<std::string>& names) {
     while (dirent* e = readdir(dir)) {
         if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
         const std::string proc = std::string("/proc/") + e->d_name;
-        if (std::find(names.begin(), names.end(), comm(proc)) != names.end()) {
+        if (std::find(names.begin(), names.end(), program(proc)) != names.end()) {
             pids.push_back(atoi(e->d_name));
         }
     }
