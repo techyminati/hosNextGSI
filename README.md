@@ -6,7 +6,7 @@ Android to run the device's own vendor HALs.
 
 winGSI is free and open source software by techyminati under the GPL. Source: https://github.com/techyminati/iGSI
 
-**winGSI is based on [PocketNT](https://github.com/everettjf/PocketNT) and on iGSI, which is based on [iDroid](https://github.com/tiann/idroid).**
+**winGSI is based on [PocketNT](https://github.com/everettjf/PocketNT) and on [iGSI](https://github.com/erfanoabdi/iGSI) by erfanoabdi, which is based on [iDroid](https://github.com/tiann/idroid).**
 It is not made or endorsed by PocketNT, iDroid, or Microsoft.
 
 The image holds no Microsoft software. winGSI Recovery downloads Windows 11 Pro 26H2 build
