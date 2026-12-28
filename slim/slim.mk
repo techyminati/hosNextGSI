@@ -16,7 +16,7 @@ ifneq ($(filter-out $(WINGSI_SLIM_GROUPS) daemons,$(wingsi_slim)),)
 $(error WINGSI_SLIM: no such group: $(filter-out $(WINGSI_SLIM_GROUPS) daemons,$(wingsi_slim)))
 endif
 
-PRODUCT_PACKAGES += $(addprefix IdroidSlim-,$(filter $(WINGSI_SLIM_GROUPS),$(wingsi_slim)))
+PRODUCT_PACKAGES += $(addprefix WingsiSlim-,$(filter $(WINGSI_SLIM_GROUPS),$(wingsi_slim)))
 ifneq ($(filter daemons,$(wingsi_slim)),)
 PRODUCT_PACKAGES += init.wingsi-slim.rc
 endif

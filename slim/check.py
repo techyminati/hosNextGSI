@@ -134,7 +134,7 @@ for line in open(varsfile):
 pk = [n for k in V if k.startswith('PRODUCT_PACKAGES') for n in V[k]]
 pk += ['com.android.vndk.v%s' % v for v in V.get('PRODUCT_EXTRA_VNDK_VERSIONS', [])]
 pk += ['llndk.libraries.txt']
-pk = [p for p in pk if not p.startswith('IdroidSlim-') and p != 'IdroidRemovePackages']
+pk = [p for p in pk if not p.startswith('WingsiSlim-') and p != 'WingsiRemovePackages']
 apps = makelists(os.path.join(here, '../remove_packages/Android.mk'))['LOCAL_OVERRIDES_PACKAGES']
 groups = makelists(os.path.join(here, 'groups.mk'))
 

@@ -6,7 +6,7 @@ include $(LOCAL_PATH)/groups.mk
 
 define wingsi-slim-group
 include $$(CLEAR_VARS)
-LOCAL_MODULE := IdroidSlim-$(1)
+LOCAL_MODULE := WingsiSlim-$(1)
 LOCAL_MODULE_CLASS := APPS
 LOCAL_MODULE_TAGS := optional
 LOCAL_OVERRIDES_PACKAGES := $$(WINGSI_SLIM_$(1))
