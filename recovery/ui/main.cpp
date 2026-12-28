@@ -112,10 +112,12 @@ std::string wifiText(const WifiStatus& s) {
 }
 
 void passwordScreen(const Network& n) {
-    auto p = ui::page("Password", "Wi-Fi", [] { wifiScreen(); });
+    auto p = ui::page("password", "wi-fi", [] { wifiScreen(); });
     ui::paragraph(p.body, "Enter the password for “" + n.ssid + "”.");
     lv_obj_t* c = ui::card(p.body);
-    lv_obj_set_style_pad_right(c, ui::pt(16), 0);
+    lv_obj_set_style_pad_right(c, ui::pt(14), 0);
+    lv_obj_set_style_border_width(c, ui::pt(2), 0);
+    lv_obj_set_style_border_color(c, lv_color_hex(ui::kAccent), 0);
     lv_obj_t* text = lv_textarea_create(c);
     lv_obj_remove_style(text, nullptr, LV_PART_MAIN);
     lv_textarea_set_one_line(text, true);
@@ -123,11 +125,12 @@ void passwordScreen(const Network& n) {
     lv_textarea_set_max_length(text, 64);
     lv_textarea_set_placeholder_text(text, "Password");
     lv_obj_set_width(text, LV_PCT(100));
+    lv_obj_set_style_text_color(text, lv_color_hex(ui::kText), 0);
     lv_obj_set_style_text_font(text, ui::fonts().body, 0);
     lv_obj_set_style_pad_ver(text, ui::pt(13), 0);
     lv_obj_add_state(text, LV_STATE_FOCUSED);
 
-    lv_obj_t* toggle = ui::label(p.body, "Show Password", ui::fonts().body, ui::kBlue);
+    lv_obj_t* toggle = ui::label(p.body, "Show Password", ui::fonts().body, ui::kLink);
     lv_obj_set_ext_click_area(toggle, ui::pt(10));
     ui::onClick(toggle, [text, toggle] {
         const bool hide = !lv_textarea_get_password_mode(text);
@@ -152,7 +155,7 @@ void passwordScreen(const Network& n) {
     lv_obj_t* k = lv_keyboard_create(p.screen);
     lv_obj_add_flag(k, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_set_size(k, lv_display_get_horizontal_resolution(nullptr), ui::pt(290));
-    lv_obj_align(k, LV_ALIGN_BOTTOM_LEFT, -ui::pt(16), 0);
+    lv_obj_align(k, LV_ALIGN_BOTTOM_LEFT, -ui::pt(20), 0);
     lv_keyboard_set_textarea(k, text);
     lv_keyboard_set_popovers(k, true);
     lv_obj_set_style_bg_color(k, lv_color_hex(ui::kKeyboard), 0);
@@ -163,13 +166,13 @@ void passwordScreen(const Network& n) {
     lv_obj_set_style_pad_gap(k, ui::pt(5), 0);
     // lv_font_montserrat_48 first, for the symbols; it has the letters too.
     lv_obj_set_style_text_font(k, ui::fonts().key, LV_PART_ITEMS);
-    lv_obj_set_style_radius(k, ui::pt(6), LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(k, lv_color_hex(ui::kCard), LV_PART_ITEMS);
-    lv_obj_set_style_text_color(k, lv_color_black(), LV_PART_ITEMS);
+    lv_obj_set_style_radius(k, 0, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(k, lv_color_hex(ui::kKey), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(k, lv_color_white(), LV_PART_ITEMS);
     lv_obj_set_style_shadow_width(k, 0, LV_PART_ITEMS);
     lv_obj_set_style_border_width(k, 0, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(k, lv_color_hex(0xACB0B9), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_text_color(k, lv_color_black(), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(k, lv_color_hex(ui::kAccent), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_text_color(k, lv_color_white(), LV_PART_ITEMS | LV_STATE_CHECKED);
     lv_obj_add_event_cb(k, [](lv_event_t*) { auto f = join; f(); }, LV_EVENT_READY, nullptr);
     lv_obj_add_event_cb(k, [](lv_event_t*) { lv_async_call([](void*) { wifiScreen(); }, nullptr); },
                         LV_EVENT_CANCEL, nullptr);
@@ -193,7 +196,7 @@ void tapNetwork(const Network& n) {
 }
 
 void wifiScreen() {
-    auto p = ui::page("Wi-Fi", gFirstRun ? "Back" : "Recovery", [] { home(); });
+    auto p = ui::page("wi-fi", gFirstRun ? "back" : "recovery", [] { home(); });
     lv_obj_t* status = ui::paragraph(p.body, "");
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* next = nullptr;
@@ -222,14 +225,18 @@ void wifiScreen() {
         for (const auto& n : list) {
             const bool current = n.ssid == s.ssid;
             std::string right = n.security == "open" ? "Open  " : "";
-            right += n.dbm > -60 ? "●●●" : n.dbm > -72 ? "●●○" : "●○○";
+            right += LV_SYMBOL_WIFI;
             std::string detail;
             if (current && s.state == "online") detail = "Connected";
             else if (current && (s.state == "connecting" || s.state == "obtaining"))
                 detail = "Joining…";
             else if (n.saved) detail = "Saved";
-            ui::row(holder, n.ssid, right, [n] { tapNetwork(n); },
-                    current && s.state == "online" ? ui::kBlue : ui::kText, detail);
+            lv_obj_t* r = ui::row(holder, n.ssid, right, [n] { tapNetwork(n); },
+                                  current && s.state == "online" ? ui::kLink : ui::kText, detail);
+            // The weaker, the dimmer.
+            lv_obj_set_style_text_opa(lv_obj_get_child(r, 0),
+                                      n.dbm > -60 ? LV_OPA_COVER : n.dbm > -72 ? LV_OPA_70 : LV_OPA_40,
+                                      0);
         }
         if (list.empty()) ui::row(holder, "Searching for networks…");
     });
@@ -248,7 +255,7 @@ void startSetup() {
 }
 
 void licenseScreen() {
-    auto p = ui::page("License Terms", "Back", [] { languageScreen(); });
+    auto p = ui::page("license terms", "back", [] { languageScreen(); });
     ui::paragraph(p.body,
                   "Windows is downloaded from Microsoft's server and installed on this device. "
                   "It is Microsoft's software, under the Microsoft Software License Terms "
@@ -289,12 +296,12 @@ void chooseLanguage(const Language& l) {
     if (installed()) {
         if (windowsInTheWay()) return;
         ui::confirm(std::string("Install Windows in ") + l.name + "?",
-                    "This replaces the installed Windows: its programs, files and settings are "
-                    "erased.",
+                    "This replaces the installed Windows. Its programs and settings are erased. What "
+                    "is in Desktop, Documents, Downloads, Pictures, Music and Videos is kept.",
                     "Erase and Install", [&l] {
                         gLanguage = &l;
                         licenseScreen();
-                    });
+                    }, true);
         return;
     }
     gLanguage = &l;
@@ -302,7 +309,7 @@ void chooseLanguage(const Language& l) {
 }
 
 void languageScreen() {
-    auto p = ui::page("Language", gFirstRun ? "Back" : "Recovery", [] {
+    auto p = ui::page("language", gFirstRun ? "back" : "recovery", [] {
         if (gFirstRun) wifiScreen();
         else menuScreen();
     });
@@ -325,7 +332,7 @@ std::string gigabytes(long long n) {
 }
 
 void doneScreen() {
-    auto p = ui::page("All Set");
+    auto p = ui::page("all set");
     ui::paragraph(p.body, "Windows is installed. Its first start takes a few minutes.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
@@ -336,14 +343,17 @@ void doneScreen() {
 }
 
 void installScreen() {
-    auto p = ui::page("Installing Windows");
-    lv_obj_t* what = ui::paragraph(p.body, "Connecting…", ui::fonts().bold, ui::kText);
+    auto p = ui::page("installing");
+    lv_obj_t* percent = ui::label(p.body, "0%", ui::fonts().huge, ui::kText);
+    lv_obj_t* what = ui::paragraph(p.body, "Connecting…", ui::fonts().title, ui::kText);
     lv_obj_t* bar = lv_bar_create(p.body);
     lv_obj_set_size(bar, LV_PCT(100), ui::pt(6));
     lv_bar_set_range(bar, 0, 1000);
     lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kSeparator), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kBlue), LV_PART_INDICATOR);
+    lv_obj_set_style_radius(bar, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(bar, 0, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kAccent), LV_PART_INDICATOR);
     lv_obj_t* detail = ui::paragraph(p.body, "");
     lv_obj_t* problem = ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed);
     ui::paragraph(p.body,
@@ -364,7 +374,7 @@ void installScreen() {
         wifiScreen();
     }, false);
 
-    show([what, bar, detail, problem, action, wifi] {
+    show([percent, what, bar, detail, problem, action, wifi] {
         gSetup.poll();
         if (gSetup.done) {
             if (gDir == "/data/wingsi") {
@@ -417,6 +427,7 @@ void installScreen() {
         }
         lv_label_set_text(what, title.c_str());
         lv_bar_set_value(bar, value, LV_ANIM_OFF);
+        lv_label_set_text(percent, (std::to_string(value / 10) + "%").c_str());
         lv_label_set_text(detail, info.c_str());
         lv_label_set_text(problem, trouble.c_str());
         lv_label_set_text(lv_obj_get_child(action, 0),
@@ -428,6 +439,34 @@ void installScreen() {
 // ---- the guide's start, and the menu ----
 
 // What has to be in reach before anything is set up, or passes the checks.
+// Who made it, and under which terms: the GPL asks for no less.
+void aboutScreen() {
+    auto p = ui::page("about", "back", [] { gUp(); });
+    ui::paragraph(p.body, "winGSI", ui::fonts().title, ui::kText);
+    ui::paragraph(p.body,
+                  "Free and open source software by techyminati, under the GNU General Public "
+                  "License, version 3 or later. You may use, study, share and change it; what you "
+                  "share stays under the same license, with its source.",
+                  ui::fonts().body, ui::kText);
+    ui::paragraph(p.body, "It comes with ABSOLUTELY NO WARRANTY, to the extent the law permits.");
+    lv_obj_t* c = ui::card(p.body);
+    ui::row(c, "techyminati", "", nullptr, ui::kText, "Author of winGSI and iGSI");
+    ui::row(c, "github.com/techyminati/iGSI", "", nullptr, ui::kText, "Source code");
+    ui::row(c, "GPL-3.0-or-later", "", nullptr, ui::kText, "License");
+    ui::paragraph(p.body, "built on", ui::fonts().title, ui::kText);
+    lv_obj_t* b = ui::card(p.body);
+    ui::row(b, "PocketNT", "", nullptr, ui::kText, "github.com/everettjf/PocketNT, GPL-3.0");
+    ui::row(b, "iDroid", "", nullptr, ui::kText, "github.com/tiann/idroid, GPL-3.0");
+    ui::row(b, "LineageOS and Android", "", nullptr, ui::kText, "lineageos.org, mostly Apache-2.0");
+    ui::row(b, "LVGL", "", nullptr, ui::kText, "lvgl.io, MIT");
+    ui::row(b, "Selawik", "", nullptr, ui::kText, "Microsoft's open font, OFL-1.1");
+    ui::paragraph(p.body,
+                  "winGSI is not made, endorsed or supported by Microsoft, Google or the projects "
+                  "it builds on. Windows is a trademark of Microsoft, and is not part of winGSI.",
+                  ui::fonts().footnote);
+    show(nullptr);
+}
+
 void deviceRows(lv_obj_t* parent, std::function<void()> up) {
     lv_obj_t* c = ui::card(parent);
     ui::row(c, "Graphics Driver", LV_SYMBOL_RIGHT, [up] {
@@ -439,16 +478,21 @@ void deviceRows(lv_obj_t* parent, std::function<void()> up) {
         developerScreen();
     });
     ui::row(c, "Restart or Power Off", LV_SYMBOL_RIGHT, [] { powerSheet(); });
+    ui::row(c, "About winGSI", LV_SYMBOL_RIGHT, [up] {
+        gUp = up;
+        aboutScreen();
+    });
 }
 
 void welcomeScreen() {
-    auto p = ui::page("Welcome to winGSI");
+    auto p = ui::page("welcome");
     ui::paragraph(p.body, "Windows 11 on this device, on Android's kernel.", ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
                   "Setting up takes three steps: joining a Wi-Fi network, choosing a language, and "
                   "downloading Windows from Microsoft and installing it.");
     deviceRows(p.body, [] { welcomeScreen(); });
-    ui::paragraph(p.body, "winGSI is based on iDroid.", ui::fonts().footnote);
+    ui::paragraph(p.body, "Free and open source, by techyminati. GPL-3.0-or-later.",
+                  ui::fonts().footnote);
     ui::button(p.footer, "Get Started", [] { checkScreen(); });
     show(nullptr);
 }
@@ -467,7 +511,7 @@ bool blocked(const std::vector<wingsi::Check>& checks) {
 }
 
 void checkScreen() {
-    auto p = ui::page("This Phone", gFirstRun ? "Back" : "Recovery", [] { home(); });
+    auto p = ui::page("this phone", gFirstRun ? "back" : "recovery", [] { home(); });
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* verdict = ui::paragraph(p.body, "", ui::fonts().footnote);
     lv_obj_t* missing = ui::paragraph(p.body, "", ui::fonts().footnote);
@@ -578,7 +622,7 @@ void working(const std::string& title, std::vector<std::string> names) {
 }
 
 void storageScreen() {
-    auto p = ui::page("Storage", "Recovery", [] { menuScreen(); });
+    auto p = ui::page("storage", "recovery", [] { menuScreen(); });
     // Adding up Windows's files takes a while: in a thread, filled in as it comes.
     struct Sizes {
         std::atomic<long long> downloads{-1}, caches{-1}, windows{-1};
@@ -596,12 +640,13 @@ void storageScreen() {
         ui::confirm("Delete Downloads?",
                     "What is downloaded so far, and an unfinished install, are removed.",
                     "Delete",
-                    [] { working("Deleting…", {"download", "rootfs.new", "rootfs.old"}); });
+                    [] { working("deleting…", {"download", "rootfs.new", "rootfs.old"}); },
+                    true);
     });
     lv_obj_t* caches = ui::row(first, "Clear Logs", "…", [] {
         if (windowsInTheWay()) return;
         ui::confirm("Clear Logs?", "Logs and temporary files are removed.", "Clear",
-                    [] { working("Clearing…", {"tmp"}); });
+                    [] { working("clearing…", {"tmp"}); });
     });
     lv_obj_t* second = ui::card(p.body);
     lv_obj_t* windows = ui::row(second, "Erase Windows", "…", [] {
@@ -612,10 +657,10 @@ void storageScreen() {
                     "Erase", [] {
                         ui::confirm("Are You Sure?", "All of Windows's data will be lost.",
                                     "Erase Windows", [] {
-                                        working("Erasing…",
+                                        working("erasing…",
                                                 {"rootfs", "rootfs.new", "rootfs.old", "tmp"});
-                                    });
-                    });
+                                    }, true);
+                    }, true);
     }, ui::kRed);
     show([sizes, downloads, caches, windows] {
         auto fill = [](lv_obj_t* row, long long n) {
@@ -637,7 +682,7 @@ void powerSheet() {
 
 // How Direct3D draws (persist.wingsi.gpu): it takes effect at the next start of Windows.
 void graphicsScreen() {
-    auto p = ui::page("Graphics Driver", "Back", [] { gUp(); });
+    auto p = ui::page("graphics", "back", [] { gUp(); });
     const bool off = GetProperty("persist.wingsi.gpu", "") == "0";
     lv_obj_t* c = ui::card(p.body);
     auto choose = [](const char* value) {
@@ -656,7 +701,7 @@ void graphicsScreen() {
 
 // A computer that asks is answered here: nothing else on this image can.
 void trustScreen() {
-    auto p = ui::page("Trust a Computer", "Developer", [] { developerScreen(); });
+    auto p = ui::page("trust a computer", "developer", [] { developerScreen(); });
     ui::paragraph(p.body, "Connect the computer and run “adb devices” on it. If nothing shows "
                           "up here, unplug the cable and plug it in again.");
     lv_obj_t* who = ui::paragraph(p.body, "Waiting for a computer…", ui::fonts().body, ui::kText);
@@ -682,7 +727,7 @@ void trustScreen() {
 
 void developerScreen() {
     namespace adb = wingsi::adb;
-    auto p = ui::page("Developer", "Back", [] { gUp(); });
+    auto p = ui::page("developer", "back", [] { gUp(); });
     const bool on = adb::enabled();
     // Drawn anew after a change, once the tap that made it is over.
     static const auto redraw = [] { lv_async_call([](void*) { developerScreen(); }, nullptr); };
@@ -745,37 +790,36 @@ void developerScreen() {
 }
 
 void menuScreen() {
-    auto p = ui::page("winGSI Recovery");
-    lv_obj_t* first = ui::card(p.body);
-    lv_obj_t* wifi = ui::row(first, "Wi-Fi", LV_SYMBOL_RIGHT, [] { wifiScreen(); }, ui::kText,
-                             " ");
-    lv_obj_t* second = ui::card(p.body);
-    ui::row(second, installed() ? "Reinstall Windows" : "Install Windows", LV_SYMBOL_RIGHT,
-            [] { languageScreen(); }, ui::kText,
-            installed() ? windowsText() + " is installed" : wingsi::kWindowsName);
-    lv_obj_t* third = ui::card(p.body);
-    ui::row(third, "Storage", LV_SYMBOL_RIGHT, [] { storageScreen(); });
-    ui::row(third, "Check This Phone", LV_SYMBOL_RIGHT, [] { checkScreen(); });
-    ui::row(third, "Graphics Driver", LV_SYMBOL_RIGHT, [] {
-        gUp = [] { menuScreen(); };
-        graphicsScreen();
-    });
-    ui::row(third, "Developer Options", LV_SYMBOL_RIGHT, [] {
-        gUp = [] { menuScreen(); };
-        developerScreen();
-    });
-    ui::row(third, "Power", LV_SYMBOL_RIGHT, [] { powerSheet(); });
-    ui::paragraph(p.body,
-                  "winGSI is based on iDroid. It is not made or endorsed by the iDroid project.",
-                  ui::fonts().footnote);
+    auto p = ui::page("recovery");
+    lv_obj_t* t = ui::tiles(p.body);
+    static const auto up = [] { menuScreen(); };
     if (installed() && !blocked(checks())) {
-        ui::button(p.footer, "Start Windows", [] { gQuit = true; });
+        ui::tile(t, {"Start Windows", windowsText(), LV_SYMBOL_PLAY, ui::kAccent, true},
+                 [] { gQuit = true; });
     }
+    lv_obj_t* wifi = ui::tile(t, {"Wi-Fi", "Not connected", LV_SYMBOL_WIFI, ui::kTeal},
+                              [] { wifiScreen(); });
+    ui::tile(t, {installed() ? "Reinstall" : "Install Windows", wingsi::kWindowsName,
+                 LV_SYMBOL_DOWNLOAD, installed() ? ui::kViolet : ui::kAccent},
+             [] { languageScreen(); });
+    ui::tile(t, {"Storage", "Downloads, logs, erase", LV_SYMBOL_DRIVE, ui::kOrange},
+             [] { storageScreen(); });
+    ui::tile(t, {"This Phone", "What Windows needs", LV_SYMBOL_OK, ui::kGreen},
+             [] { checkScreen(); });
+    ui::tile(t, {"Graphics", GetProperty("persist.wingsi.gpu", "") == "0" ? "Software" : "Automatic",
+                 LV_SYMBOL_IMAGE, ui::kMagenta},
+             [] { gUp = up; graphicsScreen(); });
+    ui::tile(t, {"Developer", wingsi::adb::enabled() ? "ADB is on" : "ADB is off",
+                 LV_SYMBOL_USB, ui::kSteel},
+             [] { gUp = up; developerScreen(); });
+    ui::tile(t, {"Power", "Restart, turn off", LV_SYMBOL_POWER, ui::kDanger},
+             [] { powerSheet(); });
+    ui::tile(t, {"About", "By techyminati, GPL", LV_SYMBOL_LIST, ui::kSteel},
+             [] { gUp = up; aboutScreen(); });
     show([wifi] {
         const WifiStatus s = wingsi::wifiStatus();
-        lv_obj_t* l = lv_obj_get_child(wifi, -1);  // the detail, made last
-        lv_label_set_text(l, s.state == "online" ? (s.ssid + ", " + s.address).c_str()
-                                                 : "Not connected");
+        lv_label_set_text(lv_obj_get_child(wifi, -1),
+                          s.state == "online" ? s.ssid.c_str() : "Not connected");
     });
 }
 
@@ -785,7 +829,14 @@ void menuScreen() {
 void drawName() {
     lv_obj_t* s = lv_screen_active();
     lv_obj_set_style_bg_color(s, lv_color_black(), 0);
-    lv_obj_center(ui::label(s, "winGSI", ui::fonts().largeTitle, 0xFFFFFF));
+    lv_obj_t* name = ui::label(s, "winGSI", ui::fonts().huge, ui::kText);
+    lv_obj_center(name);
+    lv_obj_t* line = lv_obj_create(s);
+    lv_obj_remove_style_all(line);
+    lv_obj_set_size(line, ui::pt(72), ui::pt(4));
+    lv_obj_set_style_bg_color(line, lv_color_hex(ui::kAccent), 0);
+    lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
+    lv_obj_align_to(line, name, LV_ALIGN_OUT_BOTTOM_LEFT, ui::pt(4), ui::pt(6));
 }
 
 // What every boot shows: how to get to the menu, and a moment for it.
