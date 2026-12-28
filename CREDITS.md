@@ -1,11 +1,12 @@
 # Credits and licenses
 
-winGSI is free and open source software by techyminati (https://github.com/techyminati/iGSI),
+winGSI is free and open source software by Aryan Sinha (techyminati, https://github.com/techyminati/iGSI),
 licensed under the GNU General Public License v3.0 or later. It comes with no warranty.
 
 winGSI is built on:
 
-- **iGSI** by techyminati, GPL-3.0-or-later (https://github.com/techyminati/iGSI)
+- **iGSI** by erfanoabdi (Erfan Abdi), with changes by dgigantino (Daniele Gigantino),
+  GPL-3.0-or-later (https://github.com/erfanoabdi/iGSI)
 - **iDroid** by tiann, GPL-3.0 (https://github.com/tiann/idroid)
 - **PocketNT** by everettjf, GPL-3.0 (https://github.com/everettjf/PocketNT)
 - **LineageOS** and **Android**, the base system the GSI is built from
