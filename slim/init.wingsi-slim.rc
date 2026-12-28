@@ -16,7 +16,7 @@ on nonencrypted && property:persist.wingsi.slim.camera=1
 on property:persist.wingsi.slim.camera=0
     start cameraserver
 
-# iOS's video (codecs/) needs mediaserver, which stays. It is untried with media.swcodec stopped:
+# winGSI has no video path yet, and mediaserver stays. Untried with media.swcodec stopped:
 # the codec list may wait for the software codecs' store.
 on property:persist.wingsi.slim.codecs=1
     stop mediaextractor

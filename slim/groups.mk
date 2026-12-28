@@ -36,9 +36,8 @@ WINGSI_SLIM_mainline := \
     com.android.uwb \
     com.android.webapp \
 
-# Software codecs, extractors and transcoding. Sound is PCM and does not use them. Neither does
-# iOS's video (codecs/): it takes only the vendor's hardware codecs, with libmediandk and
-# mediaserver from the system image, which no group may drop.
+# Software codecs, extractors and transcoding. Sound is PCM and does not use them, and winGSI
+# has no video path yet. mediaserver from the system image stays, and no group may drop it.
 WINGSI_SLIM_media := \
     com.android.media \
     com.android.media.swcodec \
@@ -129,7 +128,7 @@ WINGSI_SLIM_framework := \
     Traceur \
     UsbDisableDebugger \
 
-# Android's fonts (fonts.mk). iOS has its own, and Recovery carries Inter.
+# Android's fonts (fonts.mk). Windows draws with its own fonts.
 include device/wingsi/slim/fonts.mk
 
 # Comforts LineageOS adds for a shell. Not Android overhead; keep them while debugging.
