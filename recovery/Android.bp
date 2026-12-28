@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// winGSI Recovery: first-run setup (Wi-Fi, iOS firmware) and recovery, with no framework.
+// winGSI Recovery: first-run setup (Wi-Fi, Windows) and recovery, with no framework.
 cc_defaults {
     name: "wingsi_recovery_defaults",
     system_ext_specific: true,

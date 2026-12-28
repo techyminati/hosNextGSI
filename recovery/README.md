@@ -1,97 +1,34 @@
 # winGSI Recovery
 
-First-run setup and recovery for winGSI (based on iDroid), with no Android framework.
+First-run setup and recovery for winGSI, with no Android framework. winGSI is based on iGSI and
+iDroid; Windows runs on [PocketNT](https://github.com/everettjf/PocketNT) (`../pocketnt/`).
 
 | Part | What it is | Built from |
 |---|---|---|
 | `wingsi-recovery` | the UI (LVGL) on its own SurfaceFlinger layer | `ui/`, `host/`, `third_party/lvgl` |
-| `wingsi-wifi` | Wi-Fi HAL, wpa_supplicant, DHCP, netd, DNS, clock; runs at every boot | `wifi/` |
-| `wingsi-setup` | downloads the firmware from Apple and runs `fwprep` | `setup/` (Go, `setup/build.sh`) |
-| `fwprep`, `guest*.tar` | iDroid's own, out of the release APK | `guest-files.sh` |
+| `wingsi-wifi` | Wi-Fi HAL, wpa_supplicant, DHCP, netd, DNS, clock | `wifi/` |
 
-`init.wingsi.rc` starts `wingsi-recovery` at every boot and iOS once it has ended. With iOS
-installed it shows "Press Volume Down for Recovery" for four seconds and ends. A phone that fails
-the checks (no LSE atomics, a kernel that is too old or cannot turn off PAC keys, too little room
-for an install) is told so and iOS is not offered.
+It runs `wingsi-setup` (not in this directory) to download Windows from Microsoft and install it.
+winGSI contains no Microsoft software, is not affiliated with Microsoft, and needs a Windows 11
+license of your own.
 
-## Systems
+First run: device check, Wi-Fi, language (`ui/windows.h`), license terms, download and install.
+Later boots show "Press Volume Down for Recovery" for four seconds. The menu has Wi-Fi,
+reinstall, storage, the phone check, graphics driver (`persist.wingsi.gpu`), developer options
+(ADB) and power.
 
-The systems are iDroid's: iOS, iPadOS, macOS, watchOS, tvOS and HomeView Software
-(`ui/systems.h`; what each downloads, `setup/main.go`, as iDroid's `Device.java` pins it). iOS
-lies in `/data/wingsi`, each other in `/data/wingsi/{pad,mac,watch,tv,homeview}`, side by side; one
-runs, `persist.wingsi.system` (empty: iOS). Only iOS has been run on a device.
+The check needs arm64, 4 KB pages and 14 GB free; without Vulkan 1.3 it only warns. Windows
+counts as installed when `/data/wingsi/rootfs/Windows/System32/ntdll.dll` exists.
 
-`rootdir/wingsi-boot.sh` gives each system its arguments and `wingsi-display` its input: a
-landscape picture is turned a quarter on a screen held upright; a TV takes a swipe as an arrow,
-a tap as Select, a held finger as Home, Volume Down as Back and Volume Up as Play/Pause; a
-watch's crown is turned by the volume keys and pressed by a tap below the picture; on a Mac,
-Volume Up held for two seconds types the login password, `darwin`.
-A watch is told it runs on its battery, or a phone on a cable would leave it in Nightstand mode.
-
-The menu: Wi-Fi; the systems; software update (the firmware this build pins) and reinstall;
-storage (delete downloads, clear caches, erase the system in use, and only that); the phone's
-checks (`ui/checks.cpp`, iDroid's rules); power (restart, power off, bootloader, Android
-recovery). Nothing is removed from `/data/wingsi` while iOS is running.
-
-**Jailbreak** (with iOS installed) is iDroid's opt-in "Sileo and rootless bootstrap" setting:
-Procursus's rootless bootstrap and Sileo 2.5.1 in iOS's `/var/jb`. Neither is in the image or this
-repository: they are downloaded (about 23 MB) from apt.procurs.us and github.com/Sileo, under their
-own licenses, when the user asks. Which files, their SHA-256 and what goes into `/var/jb` are the
-prebuilt `fwprep`'s to say (`fwprep sileo list` / `tar`); the rest, iDroid's `SileoDownload.java`
-and `SileoBootstrap.java`, is ported in `setup/jailbreak.go`. Recovery downloads and installs;
-every boot after refreshes iDroid's commands, runs `fwprep job -packages` and gives `ikernel`
-`--sileo`. Tweak injection (`--tweaks`) is its own switch, as in iDroid, and loads only what the
-user installed from Sileo. Turning the jailbreak off keeps the packages and icons, as iDroid does;
-only reinstalling iOS removes them. The switches are `/data/wingsi/jailbreak`. iPhone's iOS only.
-
-**Graphics Driver** (`persist.wingsi.gpu_driver`; unset: automatic) picks what gpuhost draws with
-(`rootdir/wingsi-gpuhost.sh`). The check tries the drivers in order, the phone's own first, goes to
-the next only where one lacks what iOS needs, shows what is missing, and records the one that came
-up in `/data/wingsi/gpu-driver`, which every boot starts with. Graphics Driver, Developer Options
-and Restart or Power Off are also on the first two setup screens, and the power key opens the
-restart choices on any screen.
-
-**Developer Options** switches ADB, which `rootdir/init.wingsi.rc` applies from
-`persist.wingsi.adb` (unset: `ro.wingsi.adb.default`, off) and `.wifi` (port 5555); adbd is always root. Where `ro.adb.secure=1`, **Trust a
-Computer** does system_server's part on adbd's socket and keeps the key in
-`/data/misc/adb/adb_keys`; a computer is only asked about while that screen is open.
-
-A download goes on from where it stopped, and stays until the new root is in its place; the old
-one is there until then. A file with a wrong checksum is downloaded again.
-
-`wingsi-wifi` takes the vendor's Wi-Fi HAL as AIDL, else HIDL 1.3 to 1.6 (`wifi/hidl.cpp`; compiled,
-never run on a device), else hopes that the interface is there already.
-
-## Testing on a computer
-
-    cd recovery/setup && go test .        # Linux only: download, resume, checksums, reinstall,
-                                          # each system, the jailbreak, and that ui/systems.h agrees
-    rootdir/wingsi-boot_test.sh             # what wingsi-boot starts for each system, and touches
-
-`setup/build.sh` gives the same `prebuilt/wingsi-setup` from the same source, Go and NDK (the one
-here: Go 1.27.0, NDK 30.0.16138531).
+On a debuggable build, `persist.wingsi.image_url` makes setup download from another server.
 
 ## Testing from adb
 
-    adb -s SERIAL shell setprop wingsi.recovery.show 1     # show the menu at the next start
+    adb -s SERIAL shell setprop wingsi.recovery.show 1
     adb -s SERIAL shell /system_ext/bin/wingsi-recovery --dir /data/wingsi-test --show
     adb -s SERIAL logcat -s wingsi-recovery wingsi-wifi
 
-`--dir` must exist and belong to uid 2900; no iOS is then installed under `/data/wingsi`
-(`wingsi-wifi` still writes its `network-*` files there). `--bin` and `--fonts` take
-`wingsi-setup`, `fwprep`, `ikernel` and the fonts from elsewhere, to try builds that are not
-flashed.
-
-### Without downloading from Apple
-
-Serve the same archive from a machine nearby, with a server that answers `Range` requests, and,
-on a debuggable build only:
-
-    adb -s SERIAL shell setprop persist.wingsi.ipsw_url http://HOST:8000/iPhone14,7_27.2.1_24B156_Restore.ipsw
-    adb -s SERIAL shell setprop persist.wingsi.ipsw_url "''"    # back to Apple
-
-(`wingsi-setup -url` does the same by hand.) The archive's size and each file's CRC are checked,
-the CRC against the archive itself, so the server is trusted. Never set it in a build.
+This version has not been compiled or run on a device.
 
 ## Third-party code
 
@@ -99,4 +36,3 @@ the CRC against the archive itself, so the server is trusted. Never set it in a 
 - Inter 4.1 (SIL OFL 1.1, `third_party/inter/LICENSE.txt`).
 - From the AOSP tree, linked: libnetutils' DHCP client, netd's and DnsResolver's AIDL, the
   Wi-Fi HAL's AIDL and HIDL, libgui (Apache-2.0). The vendor's wpa_supplicant is run, not linked.
-- iDroid's binaries (GPL-3.0), from its beta build 0.12.0-193-gb0020f93; `setup/` is a Go port of its `FirmwareDownload.java`.
