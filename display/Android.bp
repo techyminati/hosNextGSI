@@ -24,7 +24,6 @@ cc_binary {
         "libbinder_ndk",
         "libcutils",
         "libgui",
-        "libhidlbase",
         "liblog",
         "libnativewindow",
         "libui",
