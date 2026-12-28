@@ -3,19 +3,15 @@
 // wingsi-audio-services: what audioserver needs from system_server, which this image does not
 // have. audioserver registers media.audio_flinger only once "activity" and "sensor_privacy"
 // answer, and lets an app open a stream only once system_server has told it that app's
-// package and permissions. This stands in for both: nothing is restricted, and only iDroid's
-// user (2900) is made known. Runs as system, which audioserver demands for that push.
-//
-// It is also AudioService for calls and Bluetooth headsets (call.h): the audio mode, the
-// headset's devices, the call's volume and the microphone's mute. And it is who tells audio
-// policy of headphones in the jack or on USB (wired.h).
+// package and permissions. This stands in for both: nothing is restricted, and only the
+// Windows session's user (2900, PocketNT's pntsound) is made known. Runs as system, which
+// audioserver demands for that push.
 //
 // Cameras and codecs need two more: "processinfo", without which no camera opens, and
 // "media.camera.proxy", without which cameraserver takes the camera for disabled by policy.
 
 #define LOG_TAG "wingsi-audio-services"
 
-#include <android-base/properties.h>
 #include <android/media/IAudioPolicyService.h>
 #include <android/os/BnProcessInfoService.h>
 #include <binder/IPCThreadState.h>
@@ -23,19 +19,16 @@
 #include <binder/Parcel.h>
 #include <binder/ProcessState.h>
 #include <com/android/media/permission/INativePermissionController.h>
+#include <errno.h>
 #include <log/log.h>
 #include <private/android_filesystem_config.h>
 #include <sched.h>
 #include <string.h>
-#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include <vector>
 
-#include "call_policy.h"
-
 using namespace android;
-namespace calls = wingsi::audio;
 using android::media::audio::common::AudioDeviceDescription;
 using android::media::audio::common::AudioDeviceType;
 using android::media::audio::common::AudioStreamType;
@@ -45,7 +38,7 @@ using com::android::media::permission::UidPackageState;
 
 namespace {
 
-constexpr int kAppUid = 2900;  // iDroid's user (rootdir/init.wingsi.rc)
+constexpr int kAppUid = 2900;  // the session's user (rootdir/init.wingsi.rc)
 
 // Answers every call with "no exception" and zeros: success, no, none, allowed, granted
 // (PERMISSION_GRANTED and MODE_ALLOWED are both 0). `yes` is the one call that must say 1.
@@ -212,8 +205,8 @@ bool populate(const sp<IBinder>& binder) {
         if (!status.isOk()) ALOGE("populatePermissionState: %s", status.toString8().c_str());
     }
 
-    // AudioService would set the stream volumes. Full level here: iOS's volume is applied to
-    // the samples by wingsi-audio.
+    // AudioService would set the stream volumes. Full level here: Windows' volume is applied to
+    // the samples by pntsound.
     constexpr int kMax = 15;
     AudioDeviceDescription device;
     device.type = AudioDeviceType::OUT_DEFAULT;
@@ -242,29 +235,10 @@ int main() {
 
     // Again each time audioserver restarts.
     sp<IBinder> told;
-    calls::CallAudio call;
-    calls::watchWired();
-    uint32_t serial = 0;
     for (;;) {
         sp<IBinder> policy = sm->checkService(String16("media.audio_policy"));
-        if (policy != nullptr && policy != told && populate(policy)) {
-            told = policy;
-            call.reset();
-        }
-        if (policy != nullptr && policy == told) {
-            calls::State state;
-            state.call = base::GetProperty(calls::kCallProperty, "") == "1";
-            state.sco = calls::parseSco(base::GetProperty(calls::kScoProperty, ""));
-            state.volume = calls::parseVolume(base::GetProperty(calls::kVolumeProperty, ""));
-            state.muted = base::GetProperty(calls::kMuteProperty, "") == "1";
-            state.callVolume =
-                    calls::parseCallVolume(base::GetProperty(calls::kCallVolumeProperty, ""));
-            state.speaker = base::GetProperty(calls::kSpeakerProperty, "") == "1";
-            state.wired = calls::parseWired(base::GetProperty(calls::kWiredProperty, ""));
-            call.apply(state, calls::audioserverPolicy());
-        }
-        // Until a property changes, or a second to look for a new audioserver.
-        const timespec second = {1, 0};
-        __system_property_wait(nullptr, serial, &serial, &second);
+        if (policy != nullptr && policy != told && populate(policy)) told = policy;
+        // A second to look for a new audioserver.
+        sleep(1);
     }
 }
