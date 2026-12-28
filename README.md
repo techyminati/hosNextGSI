@@ -76,12 +76,16 @@ Windows. Press Volume Down while "Press Volume Down for Recovery" is on screen t
 - Two fingers scroll.
 - An external keyboard and mouse work through evdev. They need no Bluetooth.
 - The power key turns the panel off.
+- The volume keys are handled by `display/`. Hold Volume Up for a second to start Windows' own
+  on-screen keyboard (`osk.exe`). This is untried.
 
 Settings are properties, set with `setprop` or in the build:
 
 - `persist.wingsi.dpi`: the scale.
 - `persist.wingsi.rotation`: `0`, `90`, `180` or `270`.
 - `persist.wingsi.gpu=0`: GPU setting, off.
+- `persist.wingsi.brightness`: the backlight, `1` to `100`.
+- `persist.wingsi.screen_timeout`: seconds until the screen turns off; `0` means never.
 
 ## ADB
 
@@ -98,7 +102,7 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 - Location.
 - Sensors.
 - Suspend with the screen off.
-- On-screen keyboard.
+- On-screen keyboard, beyond the untried `osk.exe` above.
 - External display.
 
 ## Layout
@@ -106,7 +110,7 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 | Path | What |
 | --- | --- |
 | `recovery/` | setup and recovery screens, Wi-Fi, Windows download |
-| `display/` | puts Windows' picture on the screen; touch, keys, brightness |
+| `display/` | puts Windows' picture on the screen; touch, volume keys, brightness |
 | `audio/` | sound, on Android's HAL |
 | `perf/` | power HAL hints |
 | `pocketnt/` | PocketNT's source, vendored ([README](pocketnt/README.md)) |
