@@ -17,11 +17,11 @@
 #define LV_USE_TINY_TTF 1
 #define LV_TINY_TTF_CACHE_GLYPH_CNT 1024
 
-// For the symbols the widgets draw (the keyboard's keys, Wi-Fi), which Inter has not.
+// For the symbols the widgets draw (the keyboard's keys, Wi-Fi), which Selawik has not.
 #define LV_FONT_MONTSERRAT_14 1
 #define LV_FONT_MONTSERRAT_48 1
 
-// Off: tiny_ttf logs an error for every look-up of a symbol Inter has not, which then comes from
+// Off: tiny_ttf logs an error for every look-up of a symbol Selawik has not, which then comes from
 // the fallback font as intended.
 #define LV_USE_LOG 0
 

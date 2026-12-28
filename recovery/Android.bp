@@ -123,29 +123,29 @@ cc_binary {
     ],
     required: [
         "wingsi-wifi",
-        "Inter-Regular.ttf",
-        "Inter-SemiBold.ttf",
-        "Inter-Bold.ttf",
+        "Selawik-Regular.ttf",
+        "Selawik-Semibold.ttf",
+        "Selawik-Light.ttf",
     ],
 }
 
 prebuilt_etc {
-    name: "Inter-Regular.ttf",
-    src: "third_party/inter/Inter-Regular.ttf",
+    name: "Selawik-Regular.ttf",
+    src: "third_party/selawik/Selawik-Regular.ttf",
     sub_dir: "wingsi/fonts",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "Inter-SemiBold.ttf",
-    src: "third_party/inter/Inter-SemiBold.ttf",
+    name: "Selawik-Semibold.ttf",
+    src: "third_party/selawik/Selawik-Semibold.ttf",
     sub_dir: "wingsi/fonts",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "Inter-Bold.ttf",
-    src: "third_party/inter/Inter-Bold.ttf",
+    name: "Selawik-Light.ttf",
+    src: "third_party/selawik/Selawik-Light.ttf",
     sub_dir: "wingsi/fonts",
     system_ext_specific: true,
 }
