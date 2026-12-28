@@ -1,19 +1,18 @@
-// wingsi-power: what system_server tells the power HAL, for a phone that runs iOS without it.
+// wingsi-power: what system_server tells the power HAL, for a phone that runs Windows
+// (PocketNT) without it.
 // Only android.hardware.power is used (AIDL: the vendors this image runs on have no other);
 // nothing here knows the vendor.
 //
-//   wingsi-power [--boost] [--hint] [--load-up] [--mode N]... [--proc NAME]... [--active SECONDS]
+//   wingsi-power [--boost] [--mode N]... [--uclamp N] [--proc NAME]... [--active SECONDS]
 //
 // Always sets the INTERACTIVE mode, as PowerManagerService does. The rest applies while the
-// screen is being touched and a while after it (--hold, 3 s), and then for as long as gpuhost
-// goes on drawing (a fling, an app opening), at most --cap (5 s) after the last touch:
+// screen is being touched and a while after it (--hold, 3 s), and then for as long as frames
+// go on being drawn (a fling, a program opening), at most --cap (5 s) after the last touch:
 //   --boost    the INTERACTION and DISPLAY_UPDATE_IMMINENT boosts, repeated
-//   --hint     an ADPF session for gpuhost's and iOS's UI threads, reporting late frames
-//   --load-up  the session's CPU_LOAD_UP and GPU_LOAD_UP hints (needs --hint)
 //   --mode N   holds the Mode numbered N (Mode.aidl)
 //   --uclamp N the scheduler's own request, on any vendor: N of 1024 as the least utilisation
-//              of gpuhost's, the compositor's and iOS's foreground threads, so that their CPUs
-//              are fast from the first frame
+//              of the threads of pntgpu, wingsi-display, every Windows process (pocketnt) and
+//              those named with --proc, so that their CPUs are fast from the first frame
 // --active SECONDS counts as touched for that long and then exits: for measurements.
 #include <aidl/android/hardware/power/IPower.h>
 #include <android/binder_manager.h>
@@ -26,8 +25,6 @@
 #include <signal.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -41,10 +38,7 @@
 
 using aidl::android::hardware::power::Boost;
 using aidl::android::hardware::power::IPower;
-using aidl::android::hardware::power::IPowerHintSession;
 using aidl::android::hardware::power::Mode;
-using aidl::android::hardware::power::SessionHint;
-using aidl::android::hardware::power::WorkDuration;
 
 static volatile sig_atomic_t gStop;
 
@@ -113,76 +107,32 @@ static std::string comm(const std::string& proc) {
     return name;
 }
 
-// Every thread of the processes with these names, and the first one's process and user.
-static std::vector<int32_t> threads(const std::vector<std::string>& names, int32_t* tgid,
-                                    int32_t* uid) {
-    std::vector<int32_t> tids;
+// The processes with these names.
+static std::vector<int32_t> processes(const std::vector<std::string>& names) {
+    std::vector<int32_t> pids;
     DIR* dir = opendir("/proc");
-    if (!dir) return tids;
+    if (!dir) return pids;
     while (dirent* e = readdir(dir)) {
         if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
-        std::string proc = std::string("/proc/") + e->d_name;
-        if (std::find(names.begin(), names.end(), comm(proc)) == names.end()) continue;
-        struct stat st;
-        if (stat(proc.c_str(), &st) != 0) continue;
-        if (tids.empty()) {
-            *tgid = atoi(e->d_name);
-            *uid = st.st_uid;
+        const std::string proc = std::string("/proc/") + e->d_name;
+        if (std::find(names.begin(), names.end(), comm(proc)) != names.end()) {
+            pids.push_back(atoi(e->d_name));
         }
-        DIR* task = opendir((proc + "/task").c_str());
-        if (!task) continue;
-        while (dirent* t = readdir(task)) {
+    }
+    closedir(dir);
+    return pids;
+}
+
+// Every thread of the processes with these names.
+static std::vector<int32_t> threads(const std::vector<std::string>& names) {
+    std::vector<int32_t> tids;
+    for (int32_t pid : processes(names)) {
+        DIR* dir = opendir(("/proc/" + std::to_string(pid) + "/task").c_str());
+        if (!dir) continue;
+        while (dirent* t = readdir(dir)) {
             if (t->d_name[0] != '.') tids.push_back(atoi(t->d_name));
         }
-        closedir(task);
-    }
-    closedir(dir);
-    return tids;
-}
-
-static std::vector<int32_t> tasks(const std::string& proc) {
-    std::vector<int32_t> tids;
-    DIR* dir = opendir((proc + "/task").c_str());
-    if (!dir) return tids;
-    while (dirent* t = readdir(dir)) {
-        if (t->d_name[0] != '.') tids.push_back(atoi(t->d_name));
-    }
-    closedir(dir);
-    return tids;
-}
-
-// gpuhost's and the compositor's every thread, and iOS's processes', which run as the named
-// ones' user: with `all`, every thread of them, else the foreground ones' main threads.
-static std::vector<int32_t> drawing(const std::vector<std::string>& names, bool all) {
-    std::vector<int32_t> tids, others;
-    uid_t guest = 0;
-    DIR* dir = opendir("/proc");
-    if (!dir) return tids;
-    while (dirent* e = readdir(dir)) {
-        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
-        std::string proc = std::string("/proc/") + e->d_name;
-        struct stat st;
-        if (stat(proc.c_str(), &st) != 0) continue;
-        if (std::find(names.begin(), names.end(), comm(proc)) != names.end()) {
-            if (st.st_uid) guest = st.st_uid;
-            std::vector<int32_t> part = tasks(proc);
-            tids.insert(tids.end(), part.begin(), part.end());
-        } else if (st.st_uid) {
-            others.push_back(atoi(e->d_name));
-        }
-    }
-    closedir(dir);
-    for (int32_t pid : others) {
-        const std::string proc = "/proc/" + std::to_string(pid);
-        struct stat st;
-        if (!guest || stat(proc.c_str(), &st) != 0 || st.st_uid != guest) continue;
-        if (all) {
-            std::vector<int32_t> part = tasks(proc);
-            tids.insert(tids.end(), part.begin(), part.end());
-            continue;
-        }
-        errno = 0;
-        if (getpriority(PRIO_PROCESS, pid) <= 0 && errno == 0) tids.push_back(pid);
+        closedir(dir);
     }
     return tids;
 }
@@ -202,29 +152,33 @@ static int64_t cpuTicks(int32_t pid) {
     return user + system;
 }
 
-// Whether gpuhost is drawing: it used a fifth of a CPU or more over the last quarter second.
-// Frames cost it CPU time on every vendor's driver; an idle screen's do not add up to that.
+// Whether frames are being drawn: pntgpu and wingsi-display together used a fifth of a CPU or
+// more over the last quarter second. An idle screen's frames do not add up to that.
 struct Drawing {
-    int32_t pid = 0;
+    std::vector<int32_t> pids;
     int64_t at = 0, ticks = 0;
     bool busy = false;
 
+    int64_t used() const {
+        int64_t sum = 0;
+        for (int32_t pid : pids) sum += cpuTicks(pid);
+        return sum;
+    }
+
     void start(int64_t now) {
-        int32_t uid = 0;
-        pid = 0;
-        threads({"gpuhost"}, &pid, &uid);
+        pids = processes({"pntgpu", "wingsi-display"});
         at = now;
-        ticks = cpuTicks(pid);
+        ticks = used();
         busy = false;
     }
 
     // True each quarter second, when `busy` has a new answer.
     bool sample(int64_t now) {
         if (now - at < 250000000LL) return false;
-        const int64_t used = cpuTicks(pid);
-        busy = (used - ticks) * 1000000000LL / sysconf(_SC_CLK_TCK) >= (now - at) / 5;
+        const int64_t total = used();
+        busy = (total - ticks) * 1000000000LL / sysconf(_SC_CLK_TCK) >= (now - at) / 5;
         at = now;
-        ticks = used;
+        ticks = total;
         return true;
     }
 };
@@ -239,18 +193,16 @@ static void uclamp(const std::vector<int32_t>& tids, int min) {
 }
 
 int main(int argc, char** argv) {
-    bool boost = false, hint = false, loadUp = false;
+    bool boost = false;
     double forced = 0;
     int64_t hold = 3000000000LL, cap = 5000000000LL;
     int clamp = 0;
     std::vector<Mode> modes;
-    std::vector<std::string> names = {"gpuhost", "backboardd", "SpringBoard"};
+    std::vector<std::string> names = {"pntgpu", "wingsi-display", "pocketnt"};
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : "";
         if (a == "--boost") boost = true;
-        else if (a == "--hint") hint = true;
-        else if (a == "--load-up") loadUp = true;
         else if (a == "--mode") modes.push_back(static_cast<Mode>(atoi(v))), i++;
         else if (a == "--proc") names.push_back(v), i++;
         else if (a == "--hold") hold = atoi(v) * 1000000LL, i++;
@@ -272,26 +224,18 @@ int main(int argc, char** argv) {
     signal(SIGTERM, [](int) { gStop = 1; });
     signal(SIGHUP, [](int) { gStop = 1; });
 
-    // Ask for half the fastest rate the HAL wants to hear about, and report missing it
-    // by half: the way to say "go faster" that every HAL with sessions understands.
-    int64_t rate = 0;
-    const bool sessions = hint && power.aidl->getHintSessionPreferredRate(&rate).isOk();
-    const int64_t target = 8000000;
-
     // They come and go (a monitor's touchscreen, a mouse): the last one polled says when.
     const int devices = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     inotify_add_watch(devices, "/dev/input", IN_CREATE | IN_DELETE);
     std::vector<pollfd> touch = touchscreens();
     touch.push_back({devices, POLLIN, 0});
-    std::vector<std::shared_ptr<IPowerHintSession>> running;
     std::set<int32_t> clamped;
     Drawing gpu;
     // A run that was killed left its floor behind.
-    if (clamp > 0) uclamp(drawing(names, true), -1);
+    if (clamp > 0) uclamp(threads(names), -1);
     const int64_t started = now_ns();
     int64_t touched = 0;
     bool active = false;
-    int reports = 0, failed = 0;
     while (!gStop && !(forced && now_ns() - started > forced * 1e9)) {
         poll(touch.data(), touch.size(), active || forced ? 16 : -1);
         bool changed = false;
@@ -322,31 +266,10 @@ int main(int argc, char** argv) {
         if (active != was) {
             for (Mode m : modes) power.setMode("mode", m, active);
         }
-        if (active && !was && sessions) {
-            // A session is one process's threads.
-            for (const std::string& name : names) {
-                int32_t tgid = 0, uid = 0;
-                std::vector<int32_t> tids = threads({name}, &tgid, &uid);
-                // HALs bound a session's threads (to 31 here): as many sessions as it takes.
-                for (size_t i = 0; i < tids.size(); i += 31) {
-                    std::vector<int32_t> part(tids.begin() + i,
-                                              tids.begin() + std::min(i + 31, tids.size()));
-                    std::shared_ptr<IPowerHintSession> session;
-                    check("createHintSession",
-                          power.aidl->createHintSession(tgid, uid, part, target, &session));
-                    if (!session) break;
-                    if (loadUp) {
-                        check("CPU_LOAD_UP", session->sendHint(SessionHint::CPU_LOAD_UP));
-                        check("GPU_LOAD_UP", session->sendHint(SessionHint::GPU_LOAD_UP));
-                    }
-                    running.push_back(session);
-                }
-            }
-        }
-        // Again while it lasts: an app that is opening starts after the touch.
+        // Again while it lasts: a program that is opening starts after the touch.
         if (active && (!was || sampled) && clamp > 0) {
             std::vector<int32_t> fresh;
-            for (int32_t tid : drawing(names, false)) {
+            for (int32_t tid : threads(names)) {
                 if (clamped.insert(tid).second) fresh.push_back(tid);
             }
             uclamp(fresh, clamp);
@@ -354,29 +277,15 @@ int main(int argc, char** argv) {
         if (!active && was && clamp > 0) {
             // Threads and processes started meanwhile took the floor over from their parents:
             // all of them, not only the ones it was set on.
-            uclamp(drawing(names, true), -1);
+            uclamp(threads(names), -1);
             clamped.clear();
         }
         if (active && boost) {
             power.setBoost("INTERACTION", Boost::INTERACTION, 200);
             power.setBoost("DISPLAY_UPDATE_IMMINENT", Boost::DISPLAY_UPDATE_IMMINENT, 0);
         }
-        for (auto& session : active ? running : std::vector<std::shared_ptr<IPowerHintSession>>{}) {
-            WorkDuration d;
-            d.timeStampNanos = now_ns();
-            d.durationNanos = target * 3 / 2;
-            reports++;
-            if (!session->reportActualWorkDuration({d}).isOk()) failed++;
-        }
-        if (!active) {
-            for (auto& session : running) session->close();
-            running.clear();
-        }
     }
-    for (auto& session : running) session->close();
-    if (clamp > 0) uclamp(drawing(names, true), -1);
+    if (clamp > 0) uclamp(threads(names), -1);
     for (Mode m : modes) power.setMode("mode", m, false);
-    fprintf(stderr, "preferred rate %lld ns, %d reports, %d failed\n",
-            static_cast<long long>(rate), reports, failed);
     return 0;
 }
