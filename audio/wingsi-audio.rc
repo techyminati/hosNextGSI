@@ -7,15 +7,6 @@ service wingsi-audio-services /system_ext/bin/wingsi-audio-services
     seclabel u:r:su:s0
     disabled
 
-# ikernel's speaker, volume and microphone links, over AAudio (bridge.cpp).
-service wingsi-audio /system_ext/bin/wingsi-audio
-    user 2900
-    group 2900 audio
-    capabilities SYS_NICE
-    seclabel u:r:su:s0
-    disabled
-
-# Before iOS boots: its audio server looks for the microphone's FIFOs once.
+# Before the Windows session: pntsound, which the kernel starts, needs audioserver up.
 on nonencrypted
     start wingsi-audio-services
-    start wingsi-audio
