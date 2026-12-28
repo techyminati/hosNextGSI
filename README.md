@@ -14,9 +14,7 @@ The image holds no Microsoft software. winGSI Recovery downloads Windows 11 Pro 
 
 ## Status
 
-**Experimental. winGSI has not been built or booted on a phone yet.**
-
-Do not expect it to work. Nothing here has been run on hardware.
+**In development.** Tested on a few devices.
 
 ## Screenshots
 
