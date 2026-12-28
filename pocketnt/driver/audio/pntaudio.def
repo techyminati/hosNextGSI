@@ -1,0 +1,8 @@
+LIBRARY pntaudio.dll
+EXPORTS
+    ActivateAudioInterfaceAsync = PntActivateAudioInterfaceAsync @17
+    DllCanUnloadNow = PntCanUnloadNow
+    DllGetClassObject = PntGetClassObject
+    DriverProc = PntDriverProc
+    wodMessage = PntWodMessage
+    widMessage = PntWidMessage
