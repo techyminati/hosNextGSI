@@ -2,35 +2,35 @@
 // iDroid's binaries are the unmodified ones of the v0.12.0 release APK (GPL-3.0,
 // https://github.com/tiann/idroid). They sit together so $ORIGIN finds gpuhost's library.
 prebuilt_etc {
-    name: "init.igsi.rc",
-    src: "rootdir/init.igsi.rc",
+    name: "init.wingsi.rc",
+    src: "rootdir/init.wingsi.rc",
     sub_dir: "init",
     system_ext_specific: true,
 }
 
 sh_binary {
-    name: "igsi-watch",
-    src: "rootdir/igsi-watch.sh",
-    filename: "igsi-watch",
+    name: "wingsi-watch",
+    src: "rootdir/wingsi-watch.sh",
+    filename: "wingsi-watch",
     system_ext_specific: true,
 }
 
 sh_binary {
-    name: "igsi-recovery-wait",
-    src: "rootdir/igsi-recovery-wait.sh",
-    filename: "igsi-recovery-wait",
+    name: "wingsi-recovery-wait",
+    src: "rootdir/wingsi-recovery-wait.sh",
+    filename: "wingsi-recovery-wait",
     system_ext_specific: true,
 }
 
 sh_binary {
-    name: "igsi-boot",
-    src: "rootdir/igsi-boot.sh",
-    filename: "igsi-boot",
+    name: "wingsi-boot",
+    src: "rootdir/wingsi-boot.sh",
+    filename: "wingsi-boot",
     system_ext_specific: true,
 }
 
 cc_defaults {
-    name: "igsi_prebuilt",
+    name: "wingsi_prebuilt",
     compile_multilib: "64",
     system_ext_specific: true,
     check_elf_files: false,
@@ -39,94 +39,94 @@ cc_defaults {
 
 cc_prebuilt_binary {
     name: "ikernel",
-    defaults: ["igsi_prebuilt"],
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/libikernel.so"],
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 cc_prebuilt_binary {
     name: "gpuhost",
-    defaults: ["igsi_prebuilt"],
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/libgpuhost.so"],
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 cc_prebuilt_library_shared {
     name: "libreims_vgpu",
-    defaults: ["igsi_prebuilt"],
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/libreims_vgpu.so"],
 }
 
 cc_prebuilt_library_shared {
     name: "libreims_vgpu_compile",
-    defaults: ["igsi_prebuilt"],
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/libreims_vgpu_compile.so"],
 }
 
 // The fallback graphics drivers and what loads them, for phones whose own driver cannot draw
-// for iOS (rootdir/igsi-gpuhost.sh): iDroid's release APK's, unmodified, which
+// for iOS (rootdir/wingsi-gpuhost.sh): iDroid's release APK's, unmodified, which
 // gpu/fetch-drivers.sh puts into prebuilt/gpu. gpuhost looks for them beside itself, so they
-// are installed as files of bin/igsi under their own names.
+// are installed as files of bin/wingsi under their own names.
 cc_prebuilt_binary {
-    name: "igsi-gpu-idroid-vulkan",
-    defaults: ["igsi_prebuilt"],
+    name: "wingsi-gpu-idroid-vulkan",
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/gpu/libidroid_vulkan.so"],
     stem: "libidroid_vulkan.so",
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 cc_prebuilt_binary {
-    name: "igsi-gpu-hook-impl",
-    defaults: ["igsi_prebuilt"],
+    name: "wingsi-gpu-hook-impl",
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/gpu/libhook_impl.so"],
     stem: "libhook_impl.so",
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 cc_prebuilt_binary {
-    name: "igsi-gpu-main-hook",
-    defaults: ["igsi_prebuilt"],
+    name: "wingsi-gpu-main-hook",
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/gpu/libmain_hook.so"],
     stem: "libmain_hook.so",
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 cc_prebuilt_binary {
-    name: "igsi-gpu-file-redirect-hook",
-    defaults: ["igsi_prebuilt"],
+    name: "wingsi-gpu-file-redirect-hook",
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/gpu/libfile_redirect_hook.so"],
     stem: "libfile_redirect_hook.so",
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 cc_prebuilt_binary {
-    name: "igsi-gpu-gsl-alloc-hook",
-    defaults: ["igsi_prebuilt"],
+    name: "wingsi-gpu-gsl-alloc-hook",
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/gpu/libgsl_alloc_hook.so"],
     stem: "libgsl_alloc_hook.so",
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 cc_prebuilt_binary {
-    name: "igsi-gpu-vulkan-freedreno",
-    defaults: ["igsi_prebuilt"],
+    name: "wingsi-gpu-vulkan-freedreno",
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/gpu/libvulkan_freedreno.so"],
     stem: "libvulkan_freedreno.so",
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 cc_prebuilt_binary {
-    name: "igsi-gpu-vulkan-panfrost",
-    defaults: ["igsi_prebuilt"],
+    name: "wingsi-gpu-vulkan-panfrost",
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/gpu/libvulkan_panfrost.so"],
     stem: "libvulkan_panfrost.so",
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 sh_binary {
-    name: "igsi-gpuhost",
-    src: "rootdir/igsi-gpuhost.sh",
-    filename: "igsi-gpuhost",
+    name: "wingsi-gpuhost",
+    src: "rootdir/wingsi-gpuhost.sh",
+    filename: "wingsi-gpuhost",
     system_ext_specific: true,
 }
 
@@ -134,56 +134,56 @@ sh_binary {
 // release APK as the binaries above (recovery/guest-files.sh).
 cc_prebuilt_binary {
     name: "fwprep",
-    defaults: ["igsi_prebuilt"],
+    defaults: ["wingsi_prebuilt"],
     srcs: ["prebuilt/libfwprep.so"],
-    relative_install_path: "igsi",
+    relative_install_path: "wingsi",
 }
 
 // Built from recovery/setup (recovery/setup/build.sh): the firmware's download and install.
 cc_prebuilt_binary {
-    name: "igsi-setup",
-    defaults: ["igsi_prebuilt"],
-    srcs: ["prebuilt/igsi-setup"],
-    relative_install_path: "igsi",
+    name: "wingsi-setup",
+    defaults: ["wingsi_prebuilt"],
+    srcs: ["prebuilt/wingsi-setup"],
+    relative_install_path: "wingsi",
 }
 
 prebuilt_etc {
-    name: "igsi-guest.tar",
+    name: "wingsi-guest.tar",
     src: "prebuilt/guest.tar",
     filename: "guest.tar",
-    sub_dir: "igsi",
+    sub_dir: "wingsi",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "igsi-guest-mac.tar",
+    name: "wingsi-guest-mac.tar",
     src: "prebuilt/guest-mac.tar",
     filename: "guest-mac.tar",
-    sub_dir: "igsi",
+    sub_dir: "wingsi",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "igsi-guest-watch.tar",
+    name: "wingsi-guest-watch.tar",
     src: "prebuilt/guest-watch.tar",
     filename: "guest-watch.tar",
-    sub_dir: "igsi",
+    sub_dir: "wingsi",
     system_ext_specific: true,
 }
 
 // iDroid's camera provider for iOS, which "fwprep camera" puts into the root (camera/).
 prebuilt_etc {
-    name: "igsi-isp.mediacapture",
+    name: "wingsi-isp.mediacapture",
     src: "prebuilt/ISP.mediacapture",
     filename: "ISP.mediacapture",
-    sub_dir: "igsi",
+    sub_dir: "wingsi",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "igsi-notices.txt",
+    name: "wingsi-notices.txt",
     src: "prebuilt/NOTICES.iDroid.txt",
     filename: "NOTICES.txt",
-    sub_dir: "igsi",
+    sub_dir: "wingsi",
     system_ext_specific: true,
 }

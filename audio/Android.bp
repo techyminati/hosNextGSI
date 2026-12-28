@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What replaces the framework for sound (docs/platform-services.md, audio).
 cc_binary {
-    name: "igsi-audio",
+    name: "wingsi-audio",
     srcs: ["bridge.cpp"],
     cflags: ["-Wall", "-Werror", "-Wno-unused-result"],
     shared_libs: [
@@ -9,12 +9,12 @@ cc_binary {
         "libbase",
         "liblog",
     ],
-    init_rc: ["igsi-audio.rc"],
+    init_rc: ["wingsi-audio.rc"],
     system_ext_specific: true,
 }
 
 cc_binary {
-    name: "igsi-audio-services",
+    name: "wingsi-audio-services",
     srcs: [
         "call_policy.cpp",
         "services.cpp",
@@ -43,7 +43,7 @@ cc_binary {
 }
 
 cc_test {
-    name: "igsi-audio-test",
+    name: "wingsi-audio-test",
     srcs: ["test.cpp"],
     gtest: false,
     cflags: ["-Wall", "-Werror", "-Wno-unused-result"],
@@ -55,7 +55,7 @@ cc_test {
 }
 
 cc_test_host {
-    name: "igsi-call-audio-test",
+    name: "wingsi-call-audio-test",
     srcs: ["call_test.cpp"],
     gtest: false,
     cflags: ["-Wall", "-Werror", "-UNDEBUG"],

@@ -4,16 +4,16 @@
 LOCAL_PATH := $(call my-dir)
 include $(LOCAL_PATH)/groups.mk
 
-define igsi-slim-group
+define wingsi-slim-group
 include $$(CLEAR_VARS)
 LOCAL_MODULE := IdroidSlim-$(1)
 LOCAL_MODULE_CLASS := APPS
 LOCAL_MODULE_TAGS := optional
-LOCAL_OVERRIDES_PACKAGES := $$(IGSI_SLIM_$(1))
+LOCAL_OVERRIDES_PACKAGES := $$(WINGSI_SLIM_$(1))
 LOCAL_UNINSTALLABLE_MODULE := true
 LOCAL_CERTIFICATE := PRESIGNED
 LOCAL_SRC_FILES := /dev/null
 include $$(BUILD_PREBUILT)
 endef
 
-$(foreach g,$(IGSI_SLIM_GROUPS),$(eval $(call igsi-slim-group,$(g))))
+$(foreach g,$(WINGSI_SLIM_GROUPS),$(eval $(call wingsi-slim-group,$(g))))

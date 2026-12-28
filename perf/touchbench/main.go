@@ -2,10 +2,10 @@
 // touchbench drives iOS through the phone's real touchscreen device and records what reached
 // the screen: the present times SurfaceFlinger keeps of the layer gpuhost's frames go to, and
 // the GPU's and CPUs' clocks beside them. Real input events, unlike the panel link's, are seen by
-// igsi-power as a finger is.
+// wingsi-power as a finger is.
 //
-//	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o igsi-touchbench .
-//	igsi-touchbench [-dev /dev/input/eventN] [-layer NAME] STEP...
+//	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o wingsi-touchbench .
+//	wingsi-touchbench [-dev /dev/input/eventN] [-layer NAME] STEP...
 //	  tap:X,Y             coordinates are 0..1 across the panel
 //	  swipe:X1,Y1,X2,Y2,MS
 //	  sleep:MS

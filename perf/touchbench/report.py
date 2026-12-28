@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Sums up igsi-touchbench's output: report.py FILE...
+"""Sums up wingsi-touchbench's output: report.py FILE...
 
 For each mark, over the windows from each finger-down (WINDOWS): frames shown, the
 rate, the gaps between frames (a gap past 1.5 refreshes is a missed frame), the time from the

@@ -1,14 +1,14 @@
 // bench measures iDroid on the phone itself, over ikernel's panel link, so that USB bandwidth
 // does not limit the frames: its Unix socket (run as root), else TCP 127.0.0.1:27042
-// (setprop persist.igsi.panel_tcp 1, then restart iOS).
+// (setprop persist.wingsi.panel_tcp 1, then restart iOS).
 //
-//	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o igsi-bench bench.go glass.go
-//	adb -s SERIAL push igsi-bench /data/local/tmp/
-//	igsi-bench cpu                      single- and all-core integer work
-//	igsi-bench launch X Y               tap at (X,Y); first changed frame and settled, ms
-//	igsi-bench home                     press Home
-//	igsi-bench scroll X1 Y1 X2 Y2 N     N swipes there and back; frames delivered and gaps
-//	igsi-bench temp                     hottest CPU, AP and battery temperatures
+//	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o wingsi-bench bench.go glass.go
+//	adb -s SERIAL push wingsi-bench /data/local/tmp/
+//	wingsi-bench cpu                      single- and all-core integer work
+//	wingsi-bench launch X Y               tap at (X,Y); first changed frame and settled, ms
+//	wingsi-bench home                     press Home
+//	wingsi-bench scroll X1 Y1 X2 Y2 N     N swipes there and back; frames delivered and gaps
+//	wingsi-bench temp                     hottest CPU, AP and battery temperatures
 //
 // Coordinates are 0..1 across the panel. Hold /data/local/tmp/screen.lock while it runs.
 package main
@@ -73,7 +73,7 @@ func dialSocket() (net.Conn, error) {
 	if _, _, e := syscall.RawSyscall(syscall.SYS_SETRESUID, keep, 2900, keep); e != 0 {
 		return nil, e
 	}
-	c, err := net.Dial("unix", "/data/igsi/tmp/panel.sock")
+	c, err := net.Dial("unix", "/data/wingsi/tmp/panel.sock")
 	if _, _, e := syscall.RawSyscall(syscall.SYS_SETRESUID, keep, self, keep); e != 0 {
 		panic(e)
 	}

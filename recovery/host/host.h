@@ -8,7 +8,7 @@
 
 struct ANativeWindow;
 
-namespace igsi_host {
+namespace wingsi_host {
 
 class Display {
 public:
@@ -75,4 +75,4 @@ private:
     uint8_t mPressed[96] = {};
 };
 
-}  // namespace igsi_host
+}  // namespace wingsi_host

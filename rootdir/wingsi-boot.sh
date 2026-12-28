@@ -1,19 +1,19 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
-# igsi-boot gpu|kernel: runs one of iDroid's two processes, as init.igsi.rc starts it.
-# igsi-boot y DIR NAME: what its own watcher of the guest's restart note runs.
+# wingsi-boot gpu|kernel: runs one of iDroid's two processes, as init.wingsi.rc starts it.
+# wingsi-boot y DIR NAME: what its own watcher of the guest's restart note runs.
 # toybox inotifyd's (below): a file moved into $2, named $3. Nothing else here is for it.
 if [ "$1" = y ]; then
-    [ "$3" != reboot-request ] || { rm -f "$2/$3" && setprop igsi.ended "reboot:0:$$"; }
+    [ "$3" != reboot-request ] || { rm -f "$2/$3" && setprop wingsi.ended "reboot:0:$$"; }
     exit
 fi
-D=/data/igsi
-B=/system_ext/bin/igsi
+D=/data/wingsi
+B=/system_ext/bin/wingsi
 LOG=$D/tmp
-# The system to run (iGSI Recovery, recovery/ui/systems.h): the iPhone's iOS lies in $D
+# The system to run (winGSI Recovery, recovery/ui/systems.h): the iPhone's iOS lies in $D
 # itself, another in a directory of its own in it, as in the app's files.
-S=$(getprop persist.igsi.system)
+S=$(getprop persist.wingsi.system)
 case $S in
 pad | mac | watch | tv | homeview) H=$D/$S ;;
 *) S= H=$D ;;
@@ -21,8 +21,8 @@ esac
 export HOME=$H/gpu XDG_CACHE_HOME=$H/gpu/.cache TMPDIR=$D/tmp
 export LD_LIBRARY_PATH=/system_ext/lib64
 # 1170 wide is the iPhone 14's panel; the height follows the screen's aspect.
-mode=$(getprop persist.igsi.mode)
-mode=${mode:-$(/system_ext/bin/igsi-display --print-mode)}
+mode=$(getprop persist.wingsi.mode)
+mode=${mode:-$(/system_ext/bin/wingsi-display --print-mode)}
 mode=${mode:-1170x2532}
 # ikernel takes a height for 1170 only as a multiple of 6 from 2532 to 2928.
 if [ "${mode%x*}" = 1170 ]; then
@@ -34,7 +34,7 @@ fi
 
 # iOS's beat: the panel's own rate. A phone's 120 Hz panel drawn at ikernel's default of 60
 # halves the frame rate.
-hz=$(/system_ext/bin/igsi-display --print-refresh)
+hz=$(/system_ext/bin/wingsi-display --print-refresh)
 
 # The guest's root is prepared firmware; nothing in the image creates it yet.
 while [ ! -e $H/root/sbin/launchd ]; do sleep 5; done
@@ -46,7 +46,7 @@ identity() { sed -n "s/^$1=//p" $H/root/System/Library/Caches/idroid/identity; }
 case $S in
 "") gpu_mode="--mode $mode" ;;
 mac)
-    panel=$(/system_ext/bin/igsi-display --print-mac-panel)
+    panel=$(/system_ext/bin/wingsi-display --print-mac-panel)
     panel=${panel:-1920x1080@160}
     gpu_mode="--mode ${panel%@*}"
     ;;
@@ -63,15 +63,15 @@ camera() {
     lenses=$H/camera-capabilities.json
     # The first boot has no earlier lenses: give a slow camera HAL some more time.
     for i in 1 2 3 4 5; do
-        timeout 20 /system_ext/bin/igsi-camera --capabilities $lenses && break
+        timeout 20 /system_ext/bin/wingsi-camera --capabilities $lenses && break
         [ ! -s $lenses ] || break
         sleep 1
     done
     [ -s $lenses ] || return 0
-    $B/fwprep camera $H/root /system_ext/etc/igsi/ISP.mediacapture $lenses -microphone
+    $B/fwprep camera $H/root /system_ext/etc/wingsi/ISP.mediacapture $lenses -microphone
 }
 
-# The jailbreak (iGSI Recovery; recovery/setup/jailbreak.go): iDroid's rootless bootstrap and
+# The jailbreak (winGSI Recovery; recovery/setup/jailbreak.go): iDroid's rootless bootstrap and
 # Sileo in /var/jb, the iPhone's alone. It is on where the switch is and the bootstrap is whole.
 bootstrap() {
     jb=$H/root/private/var/jb
@@ -101,25 +101,25 @@ prepare() {
     # for all its users to read, or they find no Metal driver and draw on the CPU.
     mask=$(umask)
     umask 022
-    etc=/system_ext/etc/igsi
+    etc=/system_ext/etc/wingsi
     case $S in
     "")
         unpack $etc/guest.tar $H/root
-        # The last boot's: iOS writes it anew once its Home Screen is up (igsi-haptics).
+        # The last boot's: iOS writes it anew once its Home Screen is up (wingsi-haptics).
         rm -f $H/root/private/var/idroid/home-ready
-        # iGSI itself puts nothing in /var/jb: apps take it for a jailbreak. What earlier
+        # winGSI itself puts nothing in /var/jb: apps take it for a jailbreak. What earlier
         # images made there goes, with the directories if nothing else is in them.
         jb=$H/root/private/var/jb
-        rm -f $jb/Library/LaunchDaemons/dev.igsi.commcenter.plist \
-            $jb/Library/LaunchDaemons/dev.igsi.ambient.plist
+        rm -f $jb/Library/LaunchDaemons/dev.wingsi.commcenter.plist \
+            $jb/Library/LaunchDaemons/dev.wingsi.ambient.plist
         bootstrap || rmdir $jb/Library/LaunchDaemons $jb/Library $jb 2>/dev/null
         # The SIM cards in the status bar, where turned on (cellular/).
-        /system_ext/bin/igsi-cellular-prepare $H/root
+        /system_ext/bin/wingsi-cellular-prepare $H/root
         # StandBy and the Always-On display (ambient/).
-        /system_ext/bin/igsi-ambient-prepare job $H
+        /system_ext/bin/wingsi-ambient-prepare job $H
         # iDroid's runtime for the jailbreak, anew at every boot (after guest.tar, which has
         # the commands it copies). A failure is logged, and iOS starts all the same.
-        [ ! -f $H/jailbreak ] || $B/igsi-setup -jailbreak refresh -dir $H -bin $B
+        [ ! -f $H/jailbreak ] || $B/wingsi-setup -jailbreak refresh -dir $H -bin $B
         # -lockscreen yes: the power key locks iOS only with its lock screen on. -packages:
         # the launch daemons of the bootstrap's packages, taken out again without it.
         packages=
@@ -157,7 +157,7 @@ prepare() {
     $B/fwprep registry -root $H/root
     # The Always-On display and the Action button. After the registry, which can drop the cache
     # this changes.
-    [ -n "$S" ] || /system_ext/bin/igsi-ambient-prepare gestalt $H
+    [ -n "$S" ] || /system_ext/bin/wingsi-ambient-prepare gestalt $H
     # After the registry, which it adds the cameras to (GuestFiles.java, camera).
     case $S in "" | pad) camera ;; esac
     zone=$(getprop persist.sys.timezone)
@@ -179,7 +179,7 @@ gpu_cache() {
         /system_ext/lib64/libreims_vgpu.so /system_ext/lib64/libreims_vgpu_compile.so | cksum)"
     # Another driver than the phone's own has its own shaders.
     [ "$1" = system ] || key="$key $1"
-    old=$(cat $H/gpu/.igsi-cache-key 2>/dev/null)
+    old=$(cat $H/gpu/.wingsi-cache-key 2>/dev/null)
     [ "$key" != "$old" ] || return 0
     if [ -n "$old" ]; then
         rt=$H/gpu/.cache/reims-vgpu-rt
@@ -192,17 +192,17 @@ gpu_cache() {
         rm -rf $H/gpu/.cache/mesa
         touch $REIMS_VGPU_PRECOMPILE/force
     fi
-    echo "$key" >$H/gpu/.igsi-cache-key
+    echo "$key" >$H/gpu/.wingsi-cache-key
 }
 
-# The graphics driver (igsi-gpuhost): persist.igsi.gpu_driver is Recovery's choice (unset:
+# The graphics driver (wingsi-gpuhost): persist.wingsi.gpu_driver is Recovery's choice (unset:
 # automatic). $D/gpu-driver names the one that last came up, on which vendor build.
 record=$D/gpu-driver
 recorded() {  # the recorded driver, where it is this vendor build's and the choice allows it
     [ -f $record ] || return 1
     { read -r d && read -r fp; } <$record || return 1
     [ "$fp" = "$(getprop ro.vendor.build.fingerprint)" ] || return 1
-    case " $(/system_ext/bin/igsi-gpuhost --attempts "$(getprop persist.igsi.gpu_driver)") " in
+    case " $(/system_ext/bin/wingsi-gpuhost --attempts "$(getprop persist.wingsi.gpu_driver)") " in
     *" $d "*) echo $d ;;
     *) return 1 ;;
     esac
@@ -219,7 +219,7 @@ keep() {
 }
 
 # The program ended by itself (a stop kills this shell with it). Ends what it left in the
-# service's cgroup, which init does not do for a oneshot, and has init decide (igsi-watch).
+# service's cgroup, which init does not do for a oneshot, and has init decide (wingsi-watch).
 ended() {
     cg=$(sed -n 's/^0:://p' /proc/$$/cgroup)
     case $cg in
@@ -227,7 +227,7 @@ ended() {
             [ $p = $$ ] || kill -9 $p 2>/dev/null
         done ;;
     esac
-    setprop igsi.ended "$1:$2:$$"
+    setprop wingsi.ended "$1:$2:$$"
 }
 
 case $1 in
@@ -235,21 +235,21 @@ gpu)
     mkdir -p $H/gpu
     cd $H/gpu
     rm -f $LOG/gpu-attempts.log
-    # --display: frames go to igsi-display as the GPU drew them, with no copy.
+    # --display: frames go to wingsi-display as the GPU drew them, with no copy.
     # --no-frame-hint: Android's performance hints are system_server's, which does not run
     # here, and gpuhost would wait for them forever in its first swap.
     keep $LOG/gpu.log
-    # Frames straight to igsi-display, without the relay: only a gpuhost with
+    # Frames straight to wingsi-display, without the relay: only a gpuhost with
     # patches/idroid/gpu-direct-display.patch knows "root", any other goes on using the relay.
     export IDROID_DISPLAY_DIRECT=root
     # The recorded driver, or else each in turn, the phone's own first: the next only where
     # gpuhost ends saying that the driver lacks what iOS needs.
     drivers=$(recorded) ||
-        drivers=$(/system_ext/bin/igsi-gpuhost --attempts "$(getprop persist.igsi.gpu_driver)")
+        drivers=$(/system_ext/bin/wingsi-gpuhost --attempts "$(getprop persist.wingsi.gpu_driver)")
     for d in $drivers; do
         gpu_cache $d
-        /system_ext/bin/igsi-gpuhost $d --no-frame-hint $gpu_mode \
-            --display /system_ext/bin/igsi-display-relay @igsi.gpu >$LOG/gpu.log 2>&1 &
+        /system_ext/bin/wingsi-gpuhost $d --no-frame-hint $gpu_mode \
+            --display /system_ext/bin/wingsi-display-relay @wingsi.gpu >$LOG/gpu.log 2>&1 &
         host=$!
         # Recorded once it listens, which a driver it refuses never does.
         if [ "$(recorded)" != $d ]; then
@@ -278,7 +278,7 @@ gpu)
 kernel)
     keep $LOG/prepare.log
     keep $LOG/ikernel.log
-    rm -f $H/ikernel.reboot  # an end that was never read (igsi-watch)
+    rm -f $H/ikernel.reboot  # an end that was never read (wingsi-watch)
     # What iDroid's app forgets at each start: the last boot's notes to it.
     rm -f $H/root/private/var/idroid/reboot-request $H/root/private/var/idroid/safe-mode.txt
     prepare >$LOG/prepare.log 2>&1
@@ -318,20 +318,20 @@ kernel)
     [ -z "$S" ] || ln -sfn ../camera.sock $H/camera.sock
     cd $D
     # The panel link reads and drives the screen: a socket only ikernel's user gets through
-    # (kernel/hostlink.h). persist.igsi.panel_tcp=1 opens TCP 127.0.0.1:27042 as well (and
+    # (kernel/hostlink.h). persist.wingsi.panel_tcp=1 opens TCP 127.0.0.1:27042 as well (and
     # the speaker on 27043) to any program on the phone: for tools/panel.py, development only.
     port=0
-    [ "$(getprop persist.igsi.panel_tcp)" = 1 ] && port=27042
+    [ "$(getprop persist.wingsi.panel_tcp)" = 1 ] && port=27042
     # Kernel.java: only the iPhone is told a display; a Mac gets its panel, the Wi-Fi state
-    # goes to iOS and macOS. The Mac's keyboard is igsi-display's (display/host.cpp).
+    # goes to iOS and macOS. The Mac's keyboard is wingsi-display's (display/host.cpp).
     args=
     case $S in
     "") args="--wifi-socket $LOG/wifi.sock --phone-display $mode@3" ;;
     pad) args="--wifi-socket $LOG/wifi.sock" ;;
     mac)
         args="--wifi-socket $LOG/wifi.sock --panel $panel --touch-rotate 0"
-        # igsi-display types the login password on it.
-        args="$args --keyboard 0 4617 1 65289 00000000-0000-4000-8000-696753490001 iGSI"
+        # wingsi-display types the login password on it.
+        args="$args --keyboard 0 4617 1 65289 00000000-0000-4000-8000-696753490001 winGSI"
         ;;
     esac
     # Bluetooth (bluetooth/): only an ikernel built with patches/idroid takes a real
@@ -339,24 +339,24 @@ kernel)
     # is then restarted forever, where without the flag it stays idle.
     if [ -z "$S" ] &&
         grep -qF -e --bluetooth-hci $B/ikernel &&
-        timeout 5 /system_ext/bin/igsi-bluetooth --check; then
+        timeout 5 /system_ext/bin/wingsi-bluetooth --check; then
         args="$args --bluetooth-hci $LOG/bluetooth.sock"
     fi
     # The flashlight (torch/), for the iPhone and the iPad.
     case $S in "" | pad) args="$args --torch-socket $LOG/torch.sock" ;; esac
-    # iOS's video decoding on the phone's codecs (igsi-codecs): the iPhone's VideoToolbox only.
+    # iOS's video decoding on the phone's codecs (wingsi-codecs): the iPhone's VideoToolbox only.
     [ -n "$S" ] ||
         args="$args --avc-decoder --hevc-decoder"
     # As the app does where no camera is set up; the iPhone's is left as it was.
     [ -z "$S" ] || [ -f $H/root/System/Library/MediaCapture/ISP.mediacapture ] ||
         args="$args --gpu-not cameracaptured"
-    # igsi-location learns whether iOS wants fixes, from an ikernel with that patch.
+    # wingsi-location learns whether iOS wants fixes, from an ikernel with that patch.
     case $S in
     "" | pad) grep -q -e --location-wanted-socket $B/ikernel &&
         args="$args --location-wanted-socket $LOG/location.sock" ;;
     esac
     # A passcode on the phone's secure hardware (security/), for the iPhone, where the phone can
-    # keep one. Never start on a set one (an aks.key of 160 bytes) without igsi-keys: iOS's
+    # keep one. Never start on a set one (an aks.key of 160 bytes) without wingsi-keys: iOS's
     # keychain stays shut, and iOS could delete what it cannot open.
     if [ -z "$S" ]; then
         locked=
@@ -367,9 +367,9 @@ kernel)
                 ended kernel 1
                 exit 1
             fi
-        elif [ -n "$locked" ] || timeout 10 /system_ext/bin/igsi-keys --check; then
-            setprop igsi.keys 1
-            args="$args --passcode-socket /dev/socket/igsi-keys"
+        elif [ -n "$locked" ] || timeout 10 /system_ext/bin/wingsi-keys --check; then
+            setprop wingsi.keys 1
+            args="$args --passcode-socket /dev/socket/wingsi-keys"
         fi
     fi
     # ikernel makes a new aks.key where there is none, as after iOS's files were restored without
@@ -389,7 +389,7 @@ kernel)
         # A package's Restart (ldrestart, reboot): idroid-installd leaves a note, which the
         # app watches for. This watcher ends with the service.
         mkdir -p $H/root/private/var/idroid
-        toybox inotifyd /system_ext/bin/igsi-boot $H/root/private/var/idroid:y &
+        toybox inotifyd /system_ext/bin/wingsi-boot $H/root/private/var/idroid:y &
     fi
     # More ikernel options, an argument a line, as the app's ikernel.args: for measurements.
     set --
@@ -400,7 +400,7 @@ kernel)
     fi
     $B/ikernel --root $H/root --panel-socket $LOG/panel.sock --panel-port $port --audio-socket $LOG/audio.sock \
         --battery-socket $LOG/battery.sock \
-        --gpu @igsi.gpu $env_args --refresh ${hz:-60} $args "$@" \
+        --gpu @wingsi.gpu $env_args --refresh ${hz:-60} $args "$@" \
         /sbin/launchd >$LOG/ikernel.log 2>&1
     ended kernel $?
     ;;

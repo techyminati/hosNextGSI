@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// mode.h: m igsi_wifi_mode_test, or with any C++17 compiler on its own.
+// mode.h: m wingsi_wifi_mode_test, or with any C++17 compiler on its own.
 
 #include <stdio.h>
 
@@ -28,7 +28,7 @@ int main() {
     // One mode for everything, the station in the second combination's second limit.
     const Mode both{7, {{{{{Type::AP}}}}, {{{{Type::P2P}}, {{Type::AP, Type::STA}}}}}};
     auto pick = [](const std::vector<Mode>& modes) {
-        const Mode* m = igsi::stationMode(modes, Type::STA);
+        const Mode* m = wingsi::stationMode(modes, Type::STA);
         return m ? m->id : -1;
     };
     EXPECT(pick({}) == -1);

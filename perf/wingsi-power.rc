@@ -3,11 +3,11 @@
 # threads (gpuhost cannot make its own: system_server's performance_hint does not run) and a
 # utilisation floor. Without LAUNCH a GPU can stay at its lowest clock and Settings
 # scrolls at 15 fps instead of 50.
-service igsi-power /system_ext/bin/igsi-power --mode 5 --hint --uclamp 300 --hold 1500
+service wingsi-power /system_ext/bin/wingsi-power --mode 5 --hint --uclamp 300 --hold 1500
     user root
     group root input
     seclabel u:r:su:s0
     disabled
 
-on property:init.svc.igsi-recovery=stopped
-    start igsi-power
+on property:init.svc.wingsi-recovery=stopped
+    start wingsi-power

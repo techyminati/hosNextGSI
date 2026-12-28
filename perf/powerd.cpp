@@ -1,8 +1,8 @@
-// igsi-power: what system_server tells the power HAL, for a phone that runs iOS without it.
+// wingsi-power: what system_server tells the power HAL, for a phone that runs iOS without it.
 // Only android.hardware.power is used (AIDL: the vendors this image runs on have no other);
 // nothing here knows the vendor.
 //
-//   igsi-power [--boost] [--hint] [--load-up] [--mode N]... [--proc NAME]... [--active SECONDS]
+//   wingsi-power [--boost] [--hint] [--load-up] [--mode N]... [--proc NAME]... [--active SECONDS]
 //
 // Always sets the INTERACTIVE mode, as PowerManagerService does. The rest applies while the
 // screen is being touched and a while after it (--hold, 3 s), and then for as long as gpuhost

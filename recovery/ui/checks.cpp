@@ -2,7 +2,7 @@
 // Derived from iDroid (https://github.com/tiann/idroid); changed 2026-12.
 // The rules are iDroid v0.12.0's: Setup.java (CPU, kernel), SetupActivity.java (memory) and
 // Gpu.java (the probe).
-#define LOG_TAG "igsi-recovery"
+#define LOG_TAG "wingsi-recovery"
 
 #include "checks.h"
 
@@ -24,7 +24,7 @@
 #include <android-base/strings.h>
 #include <log/log.h>
 
-namespace igsi {
+namespace wingsi {
 namespace {
 
 constexpr uid_t kIdroidUid = 2900;
@@ -147,7 +147,7 @@ std::vector<Check> phoneChecks(const std::string& data, const std::string& dir, 
         char text[64];
         snprintf(text, sizeof(text), "%.0f GB free", space.available / 1e9);
         const bool installed = access((dir + "/root/sbin/launchd").c_str(), F_OK) == 0;
-        // An unfinished install takes room that igsi-setup frees, and it checks again:
+        // An unfinished install takes room that wingsi-setup frees, and it checks again:
         // adding up its files here would take too long.
         const bool leftover = access((dir + "/root.new").c_str(), F_OK) == 0 ||
                               access((dir + "/root.old").c_str(), F_OK) == 0;
@@ -163,9 +163,9 @@ std::vector<Check> phoneChecks(const std::string& data, const std::string& dir, 
 
 namespace {
 
-// What igsi-gpuhost --attempts says.
+// What wingsi-gpuhost --attempts says.
 std::vector<std::string> attempts(const std::string& bin, const std::string& choice) {
-    const std::string command = bin + "/../igsi-gpuhost --attempts '" +
+    const std::string command = bin + "/../wingsi-gpuhost --attempts '" +
                                 (choice == "system" || choice == "turnip" || choice == "panvk"
                                          ? choice
                                          : "auto") +
@@ -207,8 +207,8 @@ std::string lacking(const std::string& said) {
 int probe(const std::string& work, const std::string& bin, const std::string& driver,
           std::string* said) {
     static int count = 0;
-    const std::string program = bin + "/../igsi-gpuhost", log = work + "/gpu-probe-" + driver + ".log",
-                      socket = "@igsi.gpu-probe." + std::to_string(getpid()) + "." +
+    const std::string program = bin + "/../wingsi-gpuhost", log = work + "/gpu-probe-" + driver + ".log",
+                      socket = "@wingsi.gpu-probe." + std::to_string(getpid()) + "." +
                                std::to_string(++count);
     unlink(log.c_str());
     const pid_t pid = fork();
@@ -226,7 +226,7 @@ int probe(const std::string& work, const std::string& bin, const std::string& dr
         setenv("TMPDIR", work.c_str(), 1);
         setenv("XDG_CACHE_HOME", (work + "/.cache").c_str(), 1);
         setenv("LD_LIBRARY_PATH", "/system_ext/lib64", 1);
-        setenv("IGSI_BIN", bin.c_str(), 1);
+        setenv("WINGSI_BIN", bin.c_str(), 1);
         execl("/system/bin/sh", "sh", program.c_str(), driver.c_str(), "-v", socket.c_str(),
               nullptr);
         _exit(127);
@@ -272,7 +272,7 @@ Check gpuCheck(const std::string& dir, const std::string& bin) {
     mkdir(work.c_str(), 0770);
     lchown(work.c_str(), kIdroidUid, kIdroidUid);  // we are root: a link is not followed
     unlink(record.c_str());
-    const std::string choice = android::base::GetProperty("persist.igsi.gpu_driver", "");
+    const std::string choice = android::base::GetProperty("persist.wingsi.gpu_driver", "");
     std::string missing;
     std::string tried;
     for (const auto& driver : attempts(bin, choice)) {
@@ -320,4 +320,4 @@ Check gpuCheck(const std::string& dir, const std::string& bin) {
     return {"Graphics", "This GPU cannot draw for iOS", Level::kFail, missing};
 }
 
-}  // namespace igsi
+}  // namespace wingsi

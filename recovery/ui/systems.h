@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The systems iGSI can install: iDroid's, from its Device.java at the commit of the prebuilt
+// The systems winGSI can install: iDroid's, from its Device.java at the commit of the prebuilt
 // fwprep. setup/main.go has what each is downloaded from.
 #pragma once
 
 #include <string>
 
-namespace igsi {
+namespace wingsi {
 
 struct System {
-    // The name of its directory under /data/igsi, and of persist.igsi.system; the iPhone's,
-    // which lies in /data/igsi itself, is empty. igsi-setup -target takes it.
+    // The name of its directory under /data/wingsi, and of persist.wingsi.system; the iPhone's,
+    // which lies in /data/wingsi itself, is empty. wingsi-setup -target takes it.
     const char* key;
     const char* name;     // of the system
     const char* device;   // that it takes this one for
@@ -58,9 +58,9 @@ inline const System& systemFor(const std::string& key) {
 // The least any system needs: what a phone must have to be of use at all.
 constexpr long long kLeastNeeded = 24000000000;
 
-// Where a system lives, under `data` (/data/igsi).
+// Where a system lives, under `data` (/data/wingsi).
 inline std::string systemDir(const std::string& data, const System& s) {
     return *s.key ? data + "/" + s.key : data;
 }
 
-}  // namespace igsi
+}  // namespace wingsi

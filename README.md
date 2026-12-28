@@ -1,13 +1,13 @@
-# iGSI
+# winGSI
 
 A generic arm64 Android GSI that boots straight into iOS, with no zygote and no Android apps.
 It keeps only enough of Android to run the device's own vendor HALs.
 
-**iGSI is based on [iDroid](https://github.com/tiann/idroid).** It is a changed version and is
+**winGSI is based on [iDroid](https://github.com/tiann/idroid).** It is a changed version and is
 not made or endorsed by the iDroid project. The programs `ikernel`, `gpuhost`, `libreims_vgpu`,
 `libreims_vgpu_compile`, `fwprep` and the files in `guest*.tar` are iDroid's binaries, some with [our patches](patches/idroid/README.md).
 
-The image holds no Apple software. iGSI Recovery downloads the iOS firmware from Apple on the
+The image holds no Apple software. winGSI Recovery downloads the iOS firmware from Apple on the
 phone itself. Apple's license limits iOS to Apple devices: using it here is your own risk.
 
 ## Status
@@ -24,29 +24,29 @@ Apply to the LineageOS tree before building, and again after a `repo sync`:
 | [`patches/system_core/0001-init-force-permissive.patch`](patches/system_core/0001-init-force-permissive.patch) | `system/core` | init boots SELinux permissive on every build variant |
 
     cd <tree>/system/core
-    git apply <tree>/device/igsi/patches/system_core/*.patch
+    git apply <tree>/device/wingsi/patches/system_core/*.patch
 
     # check that it is applied
-    git apply --check -R <tree>/device/igsi/patches/system_core/*.patch
+    git apply --check -R <tree>/device/wingsi/patches/system_core/*.patch
 
 Without it the product's `libinit.force_permissive` setting does nothing. It was made on
 LineageOS 24.0 (`system/core` 65d661b1a).
 
 ## Fallback graphics drivers
 
-iOS is drawn with the phone's own Vulkan driver. Where that lacks something iOS needs, iGSI uses
+iOS is drawn with the phone's own Vulkan driver. Where that lacks something iOS needs, winGSI uses
 Mesa's **Turnip** (Adreno) or **PanVK** (Mali) instead, and Recovery's **Graphics Driver** chooses
 by hand (automatic, the phone's own, Turnip, PanVK). They are the binaries iDroid's v0.12.0
 release APK carries, unmodified: Mesa (`mesa/mesa`, and `JimVulkan/mali-panvk` for PanVK), MIT;
 [libadrenotools](https://github.com/bylaws/libadrenotools) with linkernsbypass, BSD-2-Clause; and
 iDroid's Vulkan shim, GPL-3.0. The exact sources are iDroid's `gpu/sources.lock`; the license
-texts are in the image (`/system_ext/etc/igsi/NOTICES.txt`). They are not committed here:
+texts are in the image (`/system_ext/etc/wingsi/NOTICES.txt`). They are not committed here:
 `gpu/fetch-drivers.sh` downloads them, with pinned checksums. Both have run on real
 hardware; most GPUs are untried.
 
 ## Build
 
-This tree goes in `device/igsi` of a LineageOS 24.0 checkout. First fetch the fallback drivers,
+This tree goes in `device/wingsi` of a LineageOS 24.0 checkout. First fetch the fallback drivers,
 once:
 
     gpu/fetch-drivers.sh
@@ -54,7 +54,7 @@ once:
     export WITH_ADB_INSECURE=true
     source build/envsetup.sh
     source vendor/lineage/vars/aosp_target_release
-    lunch lineage_gsi_igsi_arm64-$aosp_target_release-userdebug
+    lunch lineage_gsi_wingsi_arm64-$aosp_target_release-userdebug
     m systemimage
 
 Build `userdebug`; `user` builds are not supported.
@@ -69,14 +69,14 @@ Verified boot has to be off for `system`; flash your device's `vbmeta` from the 
     fastboot flash system system.img
     fastboot reboot
 
-The first boot opens iGSI Recovery: join Wi-Fi and install iOS, or another of iDroid's systems
+The first boot opens winGSI Recovery: join Wi-Fi and install iOS, or another of iDroid's systems
 (iPadOS, macOS, watchOS, tvOS, HomeView Software; [which and how](recovery/README.md#systems);
 only iOS has been run on a device). Later boots go straight to the system in use.
 Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
 ## SIM cards, calls and messages
 
-iOS drives a modem of iGSI's own, which asks the phone's radio HAL: registration and signal,
+iOS drives a modem of winGSI's own, which asks the phone's radio HAL: registration and signal,
 Settings' modem lines (firmware, IMEI), SIM PIN and PUK, calls, SMS and mobile data. **Apart from
 the modem lines none of this has been tried with a SIM card**. Do not rely
 on it for any call that matters. **There are no emergency calls.** There is no IMS (VoLTE, VoWiFi,
@@ -84,9 +84,9 @@ RCS), so a network without circuit-switched calls gives no calls.
 
 Mobile data is on until iOS's Cellular Data switch says otherwise, and is used while there is no
 Wi-Fi: **your carrier may charge for it**. It stays off while roaming unless iOS's Data Roaming is
-on (or `persist.igsi.cellular.roaming` is 1). With two SIM cards it uses iOS's data line
-(`persist.igsi.cellular.slot` picks one until iOS says). It needs an APN that gives an IPv4
-address; `persist.igsi.cellular.apn` replaces the carrier's
+on (or `persist.wingsi.cellular.roaming` is 1). With two SIM cards it uses iOS's data line
+(`persist.wingsi.cellular.slot` picks one until iOS says). It needs an APN that gives an IPv4
+address; `persist.wingsi.cellular.apn` replaces the carrier's
 ([`cellular/main.cpp`](cellular/main.cpp)). A PIN or PUK goes to the card only as typed into iOS.
 
 A call's sound stays in the vendor's audio path (untested); mute and the speaker button are not
@@ -163,7 +163,7 @@ GPL-3.0-or-later, see [`LICENSE`](LICENSE). iDroid is GPL-3.0; its notices are i
 
 ## Tuning iDroid
 
-`/data/igsi/ikernel.args` (`/data/igsi/<system>/` for the others) adds options to `ikernel`, one
+`/data/wingsi/ikernel.args` (`/data/wingsi/<system>/` for the others) adds options to `ikernel`, one
 argument a line, at its next start: iDroid's `--adaptive-phase`, `--home-cores`,
 `--rcv-spin`, `--log frames` (its `docs/development.md`). Delete the file to return to the
 defaults. Our changes to iDroid's source are in [`patches/idroid`](patches/idroid/README.md).

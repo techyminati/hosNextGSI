@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace igsi {
+namespace wingsi {
 
 enum class Level { kOk, kWarn, kFail };
 
@@ -17,12 +17,12 @@ struct Check {
 };
 
 // The processor, kernel, memory and storage: quick enough for every boot. `data` is
-// /data/igsi, `dir` the system's directory, `needed` what installing it takes.
+// /data/wingsi, `dir` the system's directory, `needed` what installing it takes.
 std::vector<Check> phoneChecks(const std::string& data, const std::string& dir, long long needed);
 // What an install into `dir` has to itself: the free storage, and what is downloaded already.
 long long availableFor(const std::string& data, const std::string& dir);
 // Whether the GPU's host comes up on this GPU, with the drivers of the choice
-// (persist.igsi.gpu_driver), and records in `dir` the one it came up with, which igsi-boot
+// (persist.wingsi.gpu_driver), and records in `dir` the one it came up with, which wingsi-boot
 // uses. Takes up to 20 seconds for each.
 Check gpuCheck(const std::string& dir, const std::string& bin);
 // The graphics drivers this phone can be given: "auto", "system", and the bundled ones that
@@ -35,4 +35,4 @@ struct Firmware {
 };
 Firmware installedFirmware(const std::string& dir);
 
-}  // namespace igsi
+}  // namespace wingsi

@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace igsi {
+namespace wingsi {
 
 struct Network {
     std::string ssid, security;
@@ -25,13 +25,13 @@ WifiStatus wifiStatus();
 bool wifiConnect(const std::string& ssid, const std::string& security, const std::string& pass);
 void wifiForget(const std::string& ssid);
 
-// igsi-setup, run as iDroid's user, and what it has said so far.
+// wingsi-setup, run as iDroid's user, and what it has said so far.
 class Setup {
 public:
     ~Setup() { stop(); }
     // `dir` is the system's own directory, `target` its key (systems.h).
     void start(const std::string& dir, const std::string& bin, const std::string& target);
-    // igsi-setup -jailbreak `mode` (setup/jailbreak.go).
+    // wingsi-setup -jailbreak `mode` (setup/jailbreak.go).
     void jailbreak(const std::string& dir, const std::string& bin, const std::string& mode);
     void stop();  // the download goes on from here next time
     void poll();
@@ -56,4 +56,4 @@ private:
     double mSampleTime = 0;
 };
 
-}  // namespace igsi
+}  // namespace wingsi

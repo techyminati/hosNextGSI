@@ -25,7 +25,7 @@
 
 using android::base::Split;
 
-namespace igsi {
+namespace wingsi {
 namespace {
 
 constexpr uid_t kIdroidUid = 2900;
@@ -40,7 +40,7 @@ std::string ask(const std::string& request) {
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     std::string reply;
     const std::string line = request + "\n";
-    // The name is anyone's to take while igsi-wifi is not up, and passwords go over it.
+    // The name is anyone's to take while wingsi-wifi is not up, and passwords go over it.
     ucred peer{};
     socklen_t size = sizeof(peer);
     if (connect(fd, reinterpret_cast<sockaddr*>(&a), len) == 0 &&
@@ -105,15 +105,15 @@ void wifiForget(const std::string& ssid) {
 void Setup::start(const std::string& dir, const std::string& bin, const std::string& target) {
     // Testing only, on a debuggable build: the firmware from a server nearby instead of Apple's.
     const std::string url = android::base::GetBoolProperty("ro.debuggable", false)
-                                    ? android::base::GetProperty("persist.igsi.ipsw_url", "")
+                                    ? android::base::GetProperty("persist.wingsi.ipsw_url", "")
                                     : "";
     std::vector<std::string> args = {"-dir", dir, "-bin", bin, "-target", target};
     if (!url.empty()) args.insert(args.end(), {"-url", url});
-    run(bin + "/igsi-setup", args);
+    run(bin + "/wingsi-setup", args);
 }
 
 void Setup::jailbreak(const std::string& dir, const std::string& bin, const std::string& mode) {
-    run(bin + "/igsi-setup", {"-dir", dir, "-bin", bin, "-jailbreak", mode});
+    run(bin + "/wingsi-setup", {"-dir", dir, "-bin", bin, "-jailbreak", mode});
 }
 
 void Setup::run(const std::string& program, const std::vector<std::string>& arguments) {
@@ -223,4 +223,4 @@ void Setup::line(const std::string& l) {
     }
 }
 
-}  // namespace igsi
+}  // namespace wingsi
