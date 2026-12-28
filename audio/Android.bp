@@ -1,36 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What replaces the framework for sound (docs/platform-services.md, audio).
 cc_binary {
-    name: "wingsi-audio",
-    srcs: ["bridge.cpp"],
-    cflags: ["-Wall", "-Werror", "-Wno-unused-result"],
-    shared_libs: [
-        "libaaudio",
-        "libbase",
-        "liblog",
-    ],
-    init_rc: ["wingsi-audio.rc"],
-    system_ext_specific: true,
-}
-
-cc_binary {
     name: "wingsi-audio-services",
-    srcs: [
-        "call_policy.cpp",
-        "services.cpp",
-        "wired.cpp",
-    ],
+    srcs: ["services.cpp"],
     cflags: ["-Wall", "-Werror"],
     defaults: ["latest_android_media_audio_common_types_cpp_shared"],
     shared_libs: [
         "audioclient-types-aidl-cpp",
         "audiopolicy-aidl-cpp",
         "audiopolicy-types-aidl-cpp",
-        "libaudio_aidl_conversion_common_cpp",
         "libaudiobase",
         "libaudioclient",
         "libaudiofoundation",
-        "libbase",
         "libcutils",
         "framework-permission-aidl-cpp",
         "libbinder",
@@ -39,24 +20,6 @@ cc_binary {
         "process_info_service_aidl-cpp",
     ],
     static_libs: ["audio-permission-aidl-cpp"],
+    init_rc: ["wingsi-audio.rc"],
     system_ext_specific: true,
-}
-
-cc_test {
-    name: "wingsi-audio-test",
-    srcs: ["test.cpp"],
-    gtest: false,
-    cflags: ["-Wall", "-Werror", "-Wno-unused-result"],
-    shared_libs: [
-        "libaaudio",
-        "liblog",
-    ],
-    system_ext_specific: true,
-}
-
-cc_test_host {
-    name: "wingsi-call-audio-test",
-    srcs: ["call_test.cpp"],
-    gtest: false,
-    cflags: ["-Wall", "-Werror", "-UNDEBUG"],
 }
