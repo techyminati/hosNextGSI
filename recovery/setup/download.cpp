@@ -228,3 +228,22 @@ bool download(const std::string& url, const std::string& part, uint64_t size, st
     }
     return error = "stopped", false;
 }
+
+std::string sha256_file(const std::string& path) {
+    Fd in{open(path.c_str(), O_RDONLY | O_CLOEXEC)};
+    if (in.fd < 0) return "";
+    Sha sha;
+    SHA_INIT(&sha);
+    static char buf[1 << 20];
+    ssize_t r = 0;
+    while (!g_stop && (r = read(in.fd, buf, sizeof buf)) > 0) SHA_ADD(&sha, buf, static_cast<size_t>(r));
+    if (g_stop || r < 0) return "";
+    unsigned char sum[32];
+    SHA_END(sum, &sha);
+    std::string hex;
+    for (unsigned char b : sum) {
+        hex += "0123456789abcdef"[b >> 4];
+        hex += "0123456789abcdef"[b & 15];
+    }
+    return hex;
+}
