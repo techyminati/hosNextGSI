@@ -41,6 +41,7 @@ using android::base::GetProperty;
 using android::base::SetProperty;
 using wingsi::Network;
 using wingsi::Language;
+using wingsi::System;
 using wingsi::WifiStatus;
 
 namespace {
@@ -60,12 +61,40 @@ std::function<void()> gRefresh;  // what keeps the current screen up to date
 // being installed. With --dir it is only kept here.
 const Language* gLanguage = &wingsi::kLanguages[0];
 
+// The one that starts, and that the screens are about: persist.wingsi.system, as gLanguage.
+System gSystem = System::kDesktop;
+
+bool installed(System s) {
+    const char* what = s == System::kMobile ? "/mobile/.w10m-image"
+                                            : "/rootfs/Windows/System32/ntdll.dll";
+    return access((gDir + what).c_str(), F_OK) == 0;
+}
+
 bool installed() {
-    return access((gDir + "/rootfs/Windows/System32/ntdll.dll").c_str(), F_OK) == 0;
+    return installed(gSystem);
+}
+
+std::string windowsText(System s) {
+    if (s == System::kMobile) return wingsi::kMobileName;
+    return std::string(wingsi::kWindowsName) + ", " + gLanguage->name;
 }
 
 std::string windowsText() {
-    return std::string(wingsi::kWindowsName) + ", " + gLanguage->name;
+    return windowsText(gSystem);
+}
+
+// From now on this one starts.
+void choose(System s) {
+    gSystem = s;
+    if (gDir == "/data/wingsi") {
+        SetProperty("persist.wingsi.system", s == System::kMobile ? "mobile" : "windows11");
+    }
+}
+
+// If the chosen one is not there (any more) and the other is, that one starts.
+void settle() {
+    const System other = gSystem == System::kMobile ? System::kDesktop : System::kMobile;
+    if (!installed() && installed(other)) choose(other);
 }
 
 std::vector<wingsi::Check> checks() {
@@ -82,6 +111,8 @@ void developerScreen();
 void graphicsScreen();
 void powerSheet();
 void languageScreen();
+void systemScreen();
+void mobileScreen();
 bool windowsInTheWay();
 std::string gigabytes(long long n);
 
@@ -103,11 +134,11 @@ void show(std::function<void()> refresh) {
 
 std::string wifiText(const WifiStatus& s) {
     if (s.state == "online") return "Connected to “" + s.ssid + "”";
-    if (s.state == "connecting") return "Joining “" + s.ssid + "”…";
-    if (s.state == "obtaining") return "Getting an address…";
+    if (s.state == "connecting") return "Joining “" + s.ssid + "”...";
+    if (s.state == "obtaining") return "Getting an address...";
     if (s.state == "wrong-password") return "The password for “" + s.ssid + "” is incorrect.";
     if (s.state == "failed") return "Could not join “" + s.ssid + "”.";
-    if (s.state == "off") return "Turning Wi-Fi on…";
+    if (s.state == "off") return "Turning Wi-Fi on...";
     return "Choose a network.";
 }
 
@@ -196,7 +227,10 @@ void tapNetwork(const Network& n) {
 }
 
 void wifiScreen() {
-    auto p = ui::page("wi-fi", gFirstRun ? "back" : "recovery", [] { home(); });
+    auto p = ui::page("wi-fi", gFirstRun ? "back" : "recovery", [] {
+        if (gFirstRun) systemScreen();
+        else menuScreen();
+    });
     lv_obj_t* status = ui::paragraph(p.body, "");
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* next = nullptr;
@@ -229,7 +263,7 @@ void wifiScreen() {
             std::string detail;
             if (current && s.state == "online") detail = "Connected";
             else if (current && (s.state == "connecting" || s.state == "obtaining"))
-                detail = "Joining…";
+                detail = "Joining...";
             else if (n.saved) detail = "Saved";
             lv_obj_t* r = ui::row(holder, n.ssid, right, [n] { tapNetwork(n); },
                                   current && s.state == "online" ? ui::kLink : ui::kText, detail);
@@ -238,7 +272,7 @@ void wifiScreen() {
                                       n.dbm > -60 ? LV_OPA_COVER : n.dbm > -72 ? LV_OPA_70 : LV_OPA_40,
                                       0);
         }
-        if (list.empty()) ui::row(holder, "Searching for networks…");
+        if (list.empty()) ui::row(holder, "Searching for networks...");
     });
 }
 
@@ -250,8 +284,11 @@ std::string rounded(long long n) {
     return s;
 }
 
+// What is being installed: gSystem changes only once that is done.
+System gInstalls = System::kDesktop;
+
 void startSetup() {
-    gSetup.start(gDir, gBin, gLanguage->key);
+    gSetup.start(gDir, gBin, gInstalls == System::kMobile ? "mobile" : gLanguage->key);
 }
 
 void licenseScreen() {
@@ -272,9 +309,104 @@ void licenseScreen() {
                   ui::fonts().footnote);
     ui::button(p.footer, "Accept and Install", [] {
         if (windowsInTheWay()) return;
+        gInstalls = System::kDesktop;
         startSetup();
         installScreen();
     });
+    show(nullptr);
+}
+
+// ---- Windows 10 Mobile ----
+
+// It is not downloaded: Microsoft has no server for it. The user copies the file, over ADB, and
+// this waits for it.
+void mobileScreen() {
+    auto p = ui::page("windows 10 mobile", "back", [] { systemScreen(); });
+    ui::paragraph(p.body,
+                  "Microsoft's last Windows for phones, with Start and its apps. It has had no security updates for years: do not use "
+                  "it for accounts or passwords that matter.",
+                  ui::fonts().body, ui::kText);
+    ui::paragraph(p.body,
+                  std::string("winGSI does not contain or download it. You need its image, ") +
+                  wingsi::kMobileFile + ", and the right to use it: it is Microsoft's software. "
+                  "The WinDroid project describes how an image is made. Copy it from a computer:");
+    lv_obj_t* c = ui::card(p.body);
+    ui::row(c, std::string("adb push ") + wingsi::kMobileFile, "", nullptr, ui::kText,
+            gDir + "/download/");
+    ui::row(c, "Version", "", nullptr, ui::kText, wingsi::kMobileBuild);
+    ui::row(c, "Developer Options", LV_SYMBOL_RIGHT, [] {
+        gUp = [] { mobileScreen(); };
+        developerScreen();
+    }, ui::kText, "USB debugging has to be on");
+    lv_obj_t* state = ui::paragraph(p.body, "", ui::fonts().body, ui::kText);
+    auto ready = std::make_shared<bool>(false);
+    lv_obj_t* next = ui::button(p.footer, installed(System::kMobile) ? "Update" : "Install", [ready] {
+        if (!*ready || windowsInTheWay()) return;
+        gInstalls = System::kMobile;
+        startSetup();
+        installScreen();
+    });
+    auto last = std::make_shared<long long>(-1);
+    show([state, next, ready, last] {
+        // As long as it grows, it is still being copied.
+        struct stat st;
+        const bool kept = access((gDir + "/" + wingsi::kMobileKept).c_str(), F_OK) == 0;
+        const bool there = stat((gDir + "/download/" + wingsi::kMobileFile).c_str(), &st) == 0;
+        const long long size = there ? static_cast<long long>(st.st_size) : -1;
+        const bool grows = there && size != *last;
+        *last = size;
+        *ready = there ? !grows && size > 0 : kept;
+        std::string text = "Waiting for the file...";
+        if (there) text = (grows ? "Copying... " : "The file is there, ") + gigabytes(size);
+        else if (kept) text = "The file is there.";
+        lv_label_set_text(state, text.c_str());
+        lv_obj_set_style_opa(next, *ready ? LV_OPA_COVER : LV_OPA_30, 0);
+    });
+}
+
+// ---- which Windows ----
+
+void tapSystem(System s) {
+    const auto install = [s] {
+        if (s == System::kMobile) mobileScreen();
+        else if (gFirstRun) wifiScreen();
+        else languageScreen();
+    };
+    if (!installed(s)) {
+        install();
+        return;
+    }
+    std::vector<ui::Choice> choices;
+    if (s != gSystem) {
+        choices.push_back({"Use This One", [s] {
+            if (windowsInTheWay()) return;
+            choose(s);
+            menuScreen();
+        }});
+    }
+    choices.push_back({s == System::kMobile ? "Update or Repair" : "Reinstall", install});
+    ui::sheet(s == System::kMobile ? wingsi::kMobileName : wingsi::kWindowsName, choices);
+}
+
+void systemScreen() {
+    auto p = ui::page("windows", gFirstRun ? "back" : "recovery", [] { home(); });
+    ui::paragraph(p.body, gFirstRun ? "Which one do you want? The other can be added later."
+                                    : "Both can be installed. The chosen one starts with the phone.");
+    lv_obj_t* c = ui::card(p.body);
+    for (const System s : {System::kDesktop, System::kMobile}) {
+        const bool there = installed(s), chosen = there && s == gSystem;
+        const std::string what = s == System::kMobile
+                ? "From a file you bring, 3 GB"
+                : "Downloaded from Microsoft, " + rounded(wingsi::kNeeded);
+        ui::row(c, s == System::kMobile ? wingsi::kMobileName : wingsi::kWindowsName,
+                chosen ? LV_SYMBOL_OK : LV_SYMBOL_RIGHT, [s] { tapSystem(s); },
+                chosen ? ui::kLink : ui::kText,
+                chosen ? "Installed, starts with the phone" : there ? "Installed" : what);
+    }
+    ui::paragraph(p.body,
+                  "Windows 11 Pro is the desktop, for Windows' programs. Windows 10 Mobile is made "
+                  "for a phone's screen and for fingers. Each keeps its own files.",
+                  ui::fonts().footnote);
     show(nullptr);
 }
 
@@ -284,7 +416,7 @@ void chooseLanguage(const Language& l) {
     const long long have = wingsi::availableFor(gDir);
     // An unfinished install's files, and a replaced root's, are freed before it starts over:
     // wingsi-setup decides.
-    if (!installed() && have < wingsi::kNeeded &&
+    if (!installed(System::kDesktop) && have < wingsi::kNeeded &&
         access((gDir + "/rootfs.new").c_str(), F_OK) != 0 &&
         access((gDir + "/rootfs.old").c_str(), F_OK) != 0) {
         ui::confirm("Not Enough Storage",
@@ -293,7 +425,7 @@ void chooseLanguage(const Language& l) {
                     "OK", [] {});
         return;
     }
-    if (installed()) {
+    if (installed(System::kDesktop)) {
         if (windowsInTheWay()) return;
         ui::confirm(std::string("Install Windows in ") + l.name + "?",
                     "This replaces the installed Windows. Its programs and settings are erased. What "
@@ -311,7 +443,7 @@ void chooseLanguage(const Language& l) {
 void languageScreen() {
     auto p = ui::page("language", gFirstRun ? "back" : "recovery", [] {
         if (gFirstRun) wifiScreen();
-        else menuScreen();
+        else systemScreen();
     });
     ui::paragraph(p.body,
                   "Windows has the language of what is downloaded. To change it later, install "
@@ -344,8 +476,9 @@ void doneScreen() {
 
 void installScreen() {
     auto p = ui::page("installing");
+    const bool phone = gInstalls == System::kMobile;
     lv_obj_t* percent = ui::label(p.body, "0%", ui::fonts().huge, ui::kText);
-    lv_obj_t* what = ui::paragraph(p.body, "Connecting…", ui::fonts().title, ui::kText);
+    lv_obj_t* what = ui::paragraph(p.body, phone ? "Checking..." : "Connecting...", ui::fonts().title, ui::kText);
     lv_obj_t* bar = lv_bar_create(p.body);
     lv_obj_set_size(bar, LV_PCT(100), ui::pt(6));
     lv_bar_set_range(bar, 0, 1000);
@@ -357,8 +490,9 @@ void installScreen() {
     lv_obj_t* detail = ui::paragraph(p.body, "");
     lv_obj_t* problem = ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed);
     ui::paragraph(p.body,
-                  "Keep the device connected to power. An interrupted download goes on from "
-                  "where it stopped.",
+                  std::string("Keep the device connected to power. ") +
+                  (phone ? "What was interrupted goes on from where it stopped."
+                         : "An interrupted download goes on from where it stopped."),
                   ui::fonts().footnote);
     lv_obj_t* action = ui::button(p.footer, "Pause", [] {
         if (gSetup.finishing()) return;
@@ -373,21 +507,25 @@ void installScreen() {
         gSetup.stop();
         wifiScreen();
     }, false);
+    if (phone) lv_obj_add_flag(wifi, LV_OBJ_FLAG_HIDDEN);
 
-    show([percent, what, bar, detail, problem, action, wifi] {
+    show([percent, what, bar, detail, problem, action, wifi, phone] {
         gSetup.poll();
         if (gSetup.done) {
             if (gDir == "/data/wingsi") {
-                SetProperty("persist.wingsi.language", gLanguage->key);
+                if (!phone) SetProperty("persist.wingsi.language", gLanguage->key);
             }
+            choose(gInstalls);
             doneScreen();
             return;
         }
         std::string title, info;
         int value = lv_bar_get_value(bar);
-        if (!gSetup.installing) {
-            title = gSetup.step == "verify" ? "Verifying…"
-                                            : "Downloading Windows…";
+        if (!gSetup.installing && phone) {
+            title = "Checking...";
+        } else if (!gSetup.installing) {
+            title = gSetup.step == "verify" ? "Verifying..."
+                                            : "Downloading Windows...";
             if (gSetup.total > 0) {
                 value = static_cast<int>(gSetup.have * 1000 / gSetup.total);
                 info = gigabytes(gSetup.have) + " of " + gigabytes(gSetup.total);
@@ -400,10 +538,10 @@ void installScreen() {
                 }
             }
         } else {
-            title = "Installing Windows…";
+            title = "Installing Windows...";
             // Each step's share of the whole, roughly by how long it takes.
-            static const struct { const char* name; int from, to; } kSteps[] = {
-                    {"unpack", 0, 850}, {"programs", 850, 990}, {"finish", 1000, 1000}};
+            const struct { const char* name; int from, to; } kSteps[] = {
+                    {"unpack", 0, phone ? 1000 : 850}, {"programs", 850, 990}, {"finish", 1000, 1000}};
             for (const auto& s : kSteps) {
                 if (gSetup.step != s.name) continue;
                 const double part =
@@ -419,7 +557,7 @@ void installScreen() {
             title = gSetup.error.empty() ? "Paused" : "Setup Stopped";
             trouble = gSetup.error;
         } else if (!gSetup.retry.empty()) {
-            title = "Waiting for the Network…";
+            title = "Waiting for the Network...";
             trouble = gSetup.retry;
         }
         for (lv_obj_t* b : {action, wifi}) {
@@ -451,11 +589,12 @@ void aboutScreen() {
     ui::paragraph(p.body, "It comes with ABSOLUTELY NO WARRANTY, to the extent the law permits.");
     lv_obj_t* c = ui::card(p.body);
     ui::row(c, "Aryan Sinha", "", nullptr, ui::kText, "techyminati, author of winGSI");
-    ui::row(c, "github.com/techyminati/iGSI", "", nullptr, ui::kText, "Source code");
+    ui::row(c, "github.com/techyminati/winGSI", "", nullptr, ui::kText, "Source code");
     ui::row(c, "GPL-3.0-or-later", "", nullptr, ui::kText, "License");
     ui::paragraph(p.body, "built on", ui::fonts().title, ui::kText);
     lv_obj_t* b = ui::card(p.body);
     ui::row(b, "PocketNT", "", nullptr, ui::kText, "github.com/everettjf/PocketNT, GPL-3.0");
+    ui::row(b, "WinDroid by WindySha", "", nullptr, ui::kText, "github.com/WindySha/WinDroid, GPL-3.0");
     ui::row(b, "iGSI by Erfan Abdi", "", nullptr, ui::kText, "github.com/erfanoabdi/iGSI, GPL-3.0-or-later");
     ui::row(b, "iDroid", "", nullptr, ui::kText, "github.com/tiann/idroid, GPL-3.0");
     ui::row(b, "LineageOS and Android", "", nullptr, ui::kText, "lineageos.org, mostly Apache-2.0");
@@ -487,10 +626,10 @@ void deviceRows(lv_obj_t* parent, std::function<void()> up) {
 
 void welcomeScreen() {
     auto p = ui::page("welcome");
-    ui::paragraph(p.body, "Windows 11 on this device, on Android's kernel.", ui::fonts().body, ui::kText);
+    ui::paragraph(p.body, "Windows 11 or Windows 10 Mobile on this device, on Android's kernel.", ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  "Setting up takes three steps: joining a Wi-Fi network, choosing a language, and "
-                  "downloading Windows from Microsoft and installing it.");
+                  "Choose one, and it is installed: Windows 11 is downloaded from Microsoft, "
+                  "Windows 10 Mobile comes from a file you bring.");
     deviceRows(p.body, [] { welcomeScreen(); });
     ui::paragraph(p.body, "Free and open source, by techyminati. GPL-3.0-or-later.",
                   ui::fonts().footnote);
@@ -536,7 +675,7 @@ void checkScreen() {
                                         : "This phone can run Windows.");
     if (gFirstRun) {
         lv_obj_t* next = ui::button(p.footer, "Continue", [] {
-            if (!blocked(checks())) wifiScreen();
+            if (!blocked(checks())) systemScreen();
         });
         if (stop) lv_obj_set_style_opa(next, LV_OPA_30, 0);
     }
@@ -584,9 +723,16 @@ bool throughLink(const std::string& name) {
 }
 
 // Empties gDir/name; the directory stays, with its owner. Links are removed, not followed.
+// Windows 10 Mobile's go themselves: its unpacker makes new ones, and takes one that is there for
+// an installation.
 void empty(const std::string& name) {
     if (throughLink(name)) return;
     std::error_code e;
+    if (name.rfind("mobile", 0) == 0) {
+        std::filesystem::remove_all(gDir + "/" + name, e);
+        if (e) ALOGW("%s: %s", name.c_str(), e.message().c_str());
+        return;
+    }
     std::vector<std::filesystem::path> entries;
     for (std::filesystem::directory_iterator i(gDir + "/" + name, e), end; !e && i != end;
          i.increment(e)) {
@@ -610,6 +756,9 @@ void working(const std::string& title, std::vector<std::string> names) {
             if (name == "rootfs" && !throughLink(name + "/Windows/System32")) {
                 unlink((gDir + "/rootfs/Windows/System32/ntdll.dll").c_str());
             }
+            if (name == "mobile" && !throughLink(name)) {
+                unlink((gDir + "/mobile/.w10m-image").c_str());
+            }
         }
         for (const auto& name : names) empty(name);
         sync();
@@ -617,6 +766,7 @@ void working(const std::string& title, std::vector<std::string> names) {
     }).detach();
     show([] {
         if (!done) return;
+        settle();
         gFirstRun = !installed();
         home();
     });
@@ -626,50 +776,74 @@ void storageScreen() {
     auto p = ui::page("storage", "recovery", [] { menuScreen(); });
     // Adding up Windows's files takes a while: in a thread, filled in as it comes.
     struct Sizes {
-        std::atomic<long long> downloads{-1}, caches{-1}, windows{-1};
+        std::atomic<long long> downloads{-1}, caches{-1}, windows{-1}, mobile{-1};
     };
     auto sizes = std::make_shared<Sizes>();
     std::thread([sizes, data = gDir] {
         sizes->downloads = bytesUnder(data + "/download") + bytesUnder(data + "/rootfs.new") +
-                           bytesUnder(data + "/rootfs.old");
+                           bytesUnder(data + "/rootfs.old") +
+                           (installed(System::kMobile) ? 0 : bytesUnder(data + "/mobile.part"));
         sizes->caches = bytesUnder(data + "/tmp");
         sizes->windows = bytesUnder(data + "/rootfs");
+        struct stat kept;
+        const bool pack = lstat((data + "/" + wingsi::kMobileKept).c_str(), &kept) == 0;
+        sizes->mobile = bytesUnder(data + "/mobile") + (pack ? kept.st_blocks * 512LL : 0);
     }).detach();
 
     lv_obj_t* first = ui::card(p.body);
-    lv_obj_t* downloads = ui::row(first, "Delete Downloads", "…", [] {
+    lv_obj_t* downloads = ui::row(first, "Delete Downloads", "...", [] {
         ui::confirm("Delete Downloads?",
                     "What is downloaded so far, and an unfinished install, are removed.",
                     "Delete",
-                    [] { working("deleting…", {"download", "rootfs.new", "rootfs.old"}); },
+                    [] {
+                        std::vector<std::string> names = {"download", "rootfs.new", "rootfs.old"};
+                        // Of an installed one it is an update that may be half in its place.
+                        if (!installed(System::kMobile)) names.push_back("mobile.part");
+                        working("deleting...", names);
+                    },
                     true);
     });
-    lv_obj_t* caches = ui::row(first, "Clear Logs", "…", [] {
+    lv_obj_t* caches = ui::row(first, "Clear Logs", "...", [] {
         if (windowsInTheWay()) return;
         ui::confirm("Clear Logs?", "Logs and temporary files are removed.", "Clear",
-                    [] { working("clearing…", {"tmp"}); });
+                    [] { working("clearing...", {"tmp"}); });
     });
     lv_obj_t* second = ui::card(p.body);
-    lv_obj_t* windows = ui::row(second, "Erase Windows", "…", [] {
+    lv_obj_t* windows = ui::row(second, "Erase Windows 11", "...", [] {
         if (windowsInTheWay()) return;
-        ui::confirm("Erase Windows?",
-                    "Windows and everything in it (programs, files, accounts, settings) is "
+        ui::confirm("Erase Windows 11?",
+                    "Windows 11 and everything in it (programs, files, accounts, settings) is "
                     "removed. This cannot be undone.",
                     "Erase", [] {
-                        ui::confirm("Are You Sure?", "All of Windows's data will be lost.",
-                                    "Erase Windows", [] {
-                                        working("erasing…",
+                        ui::confirm("Are You Sure?", "All of Windows 11's data will be lost.",
+                                    "Erase Windows 11", [] {
+                                        working("erasing...",
                                                 {"rootfs", "rootfs.new", "rootfs.old", "tmp"});
                                     }, true);
                     }, true);
     }, ui::kRed);
-    show([sizes, downloads, caches, windows] {
+    lv_obj_t* mobile = ui::row(second, "Erase Windows 10 Mobile", "...", [] {
+        if (windowsInTheWay()) return;
+        ui::confirm("Erase Windows 10 Mobile?",
+                    "Windows 10 Mobile and everything in it (apps, files, accounts, settings) is "
+                    "removed. This cannot be undone.",
+                    "Erase", [] {
+                        ui::confirm("Are You Sure?",
+                                    "All of Windows 10 Mobile's data will be lost.",
+                                    "Erase Windows 10 Mobile", [] {
+                                        working("erasing...", {"mobile", "mobile.part",
+                                                             wingsi::kMobileKept, "tmp"});
+                                    }, true);
+                    }, true);
+    }, ui::kRed);
+    show([sizes, downloads, caches, windows, mobile] {
         auto fill = [](lv_obj_t* row, long long n) {
             if (n >= 0) lv_label_set_text(lv_obj_get_child(row, 0), gigabytes(n).c_str());
         };
         fill(downloads, sizes->downloads);
         fill(caches, sizes->caches);
         fill(windows, sizes->windows);
+        fill(mobile, sizes->mobile);
     });
 }
 
@@ -694,7 +868,10 @@ void graphicsScreen() {
             "The phone's GPU, where it can");
     ui::row(c, "Off (software rendering)", off ? LV_SYMBOL_OK : "", [choose] { choose("0"); },
             ui::kText, "Direct3D uses the processor");
-    ui::paragraph(p.body, "It takes effect at the next start of Windows.", ui::fonts().footnote);
+    ui::paragraph(p.body,
+                  "It takes effect at the next start of Windows 11. Windows 10 Mobile is always "
+                  "drawn by the processor.",
+                  ui::fonts().footnote);
     show(nullptr);
 }
 
@@ -705,7 +882,7 @@ void trustScreen() {
     auto p = ui::page("trust a computer", "developer", [] { developerScreen(); });
     ui::paragraph(p.body, "Connect the computer and run “adb devices” on it. If nothing shows "
                           "up here, unplug the cable and plug it in again.");
-    lv_obj_t* who = ui::paragraph(p.body, "Waiting for a computer…", ui::fonts().body, ui::kText);
+    lv_obj_t* who = ui::paragraph(p.body, "Waiting for a computer...", ui::fonts().body, ui::kText);
     auto approver = std::make_shared<wingsi::adb::Approver>();
     auto reply = [approver, who](bool allow) {
         if (approver->poll().empty()) return;
@@ -800,9 +977,10 @@ void menuScreen() {
     }
     lv_obj_t* wifi = ui::tile(t, {"Wi-Fi", "Not connected", LV_SYMBOL_WIFI, ui::kTeal},
                               [] { wifiScreen(); });
-    ui::tile(t, {installed() ? "Reinstall" : "Install Windows", wingsi::kWindowsName,
+    ui::tile(t, {installed() ? "Windows" : "Install Windows",
+                 installed() ? "Choose, reinstall" : "11 Pro or 10 Mobile",
                  LV_SYMBOL_DOWNLOAD, installed() ? ui::kViolet : ui::kAccent},
-             [] { languageScreen(); });
+             [] { systemScreen(); });
     ui::tile(t, {"Storage", "Downloads, logs, erase", LV_SYMBOL_DRIVE, ui::kOrange},
              [] { storageScreen(); });
     ui::tile(t, {"This Phone", "What Windows needs", LV_SYMBOL_OK, ui::kGreen},
@@ -899,6 +1077,8 @@ int main(int argc, char** argv) {
     // For testing from adb: setprop wingsi.recovery.show 1.
     forced |= GetProperty("wingsi.recovery.show", "") == "1";
     gLanguage = &wingsi::languageFor(GetProperty("persist.wingsi.language", ""));
+    if (GetProperty("persist.wingsi.system", "") == "mobile") gSystem = System::kMobile;
+    if (!logo) settle();
     gFirstRun = !installed();
     // Opened first, so that a press while the screen is coming up counts.
     if (!logo) gInput.open(1, 1);

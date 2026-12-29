@@ -29,7 +29,7 @@ void wifiForget(const std::string& ssid);
 class Setup {
 public:
     ~Setup() { stop(); }
-    // `dir` is /data/wingsi, `target` the language's key (windows.h).
+    // `dir` is /data/wingsi, `target` the language's key (windows.h), or "mobile".
     void start(const std::string& dir, const std::string& bin, const std::string& target);
     void stop();  // the download goes on from here next time
     void poll();

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The Windows winGSI installs: one version, in the languages PocketNT offers (its
+// The two Windows winGSI runs. Windows 11 is one version, in the languages PocketNT offers (its
 // WindowsImage.java, with the download sizes). The names are in English: the UI's font has
-// no other script for several of them.
+// no other script for several of them. Windows 10 Mobile is the one version WinDroid's kernel is
+// made for, and comes from a file of the user's.
 #pragma once
 
 #include <string>
@@ -12,6 +13,18 @@ constexpr const char* kWindowsName = "Windows 11 Pro 26H2";
 constexpr const char* kWindowsBuild = "26300.10251";
 // What an install needs free, the download included.
 constexpr long long kNeeded = 14000000000;
+
+constexpr const char* kMobileName = "Windows 10 Mobile";
+constexpr const char* kMobileBuild = "10.0.15254";
+// Unpacked, with some room for its first start. The unpacker looks again, to the megabyte.
+constexpr long long kMobileNeeded = 3000000000;
+// The file, in the download folder of /data/wingsi (recovery/setup/mobile.h), and where the setup
+// moves it: it stays there until the first start is over.
+constexpr const char* kMobileFile = "windows.w10p";
+constexpr const char* kMobileKept = "mobile.w10p";
+
+// persist.wingsi.system says which one starts: "mobile", or anything else for Windows 11.
+enum class System { kDesktop, kMobile };
 
 struct Language {
     // wingsi-setup -target takes it, and persist.wingsi.language keeps it.

@@ -82,10 +82,16 @@ std::vector<Check> phoneChecks(const std::string& data) {
                 access((data + "/rootfs/Windows/System32/ntdll.dll").c_str(), F_OK) == 0 ||
                 access((data + "/rootfs.new").c_str(), F_OK) == 0 ||
                 access((data + "/rootfs.old").c_str(), F_OK) == 0 ||
+                access((data + "/mobile/.w10m-image").c_str(), F_OK) == 0 ||
                 availableFor(data) >= kNeeded;
-        const std::string more = ", " + std::to_string(kNeeded / 1000000000) + " GB needed";
+        // The smaller one may fit where the other does not.
+        const bool some = enough || space.available >= static_cast<unsigned long long>(kMobileNeeded) ||
+                          access((data + "/mobile.part").c_str(), F_OK) == 0;
+        const long long need = (some ? kNeeded : kMobileNeeded) / 1000000000;
+        const std::string more = ", " + std::to_string(need) + " GB needed" +
+                                 (some ? " for Windows 11" : "");
         checks.push_back({"Storage", enough ? text : text + more,
-                          enough ? Level::kOk : Level::kFail, ""});
+                          enough ? Level::kOk : some ? Level::kWarn : Level::kFail, ""});
     }
 
     const bool vulkan = vulkan13();
