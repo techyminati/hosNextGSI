@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Of Droidmony's sources Soong only takes the messages that hosnext-display shares with them.
+cc_library_headers {
+    name: "hosnext_protocol_headers",
+    system_ext_specific: true,
+    host_supported: true,
+    export_include_dirs: ["protocol"],
+}
