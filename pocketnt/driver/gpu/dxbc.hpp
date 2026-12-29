@@ -15,6 +15,14 @@ enum class Kind : u8 { Constants, Sampler, Texture, TypedBuffer, RawBuffer, Imag
 // As the bytecode numbers them (D3D10_SB_RESOURCE_DIMENSION).
 enum Dim : u8 { Unknown, Buffer, Tex1D, Tex2D, Tex2DMS, Tex3D, Cube, Tex1DArray, Tex2DArray, Tex2DMSArray, CubeArray };
 
+// A typed buffer as a GPU can take it. `prefix` texels come before the first, for Vulkan's alignment. A GPU may see no more
+// than 65536 texels in one view, where Direct3D has no such limit: a larger buffer comes as an array of `parts` views.
+struct Texels {
+    u32 prefix = 0, parts = 1;
+    bool operator==(const Texels&) const = default;
+};
+constexpr u32 kMostParts = 32;
+
 // Where a slot is in its stage's descriptor set.
 constexpr u32 kConstants = 0, kSamplers = 16, kResources = 32, kUavs = 160, kCounters = 224;
 
@@ -23,6 +31,7 @@ struct Slot {
     Dim dim;
     u8 slot;     // the Direct3D slot
     u32 binding;  // the Vulkan binding
+    u32 count = 1;  // of descriptors
 };
 
 struct StreamOut {
@@ -39,12 +48,12 @@ struct Key {
     bool second_first = false;  // pixel shader: o1 goes where o0 does, for GPUs without dual source blending
     u8 patch = 0;               // hull shader: control points that come in
     u32 pass = 0;               // hull shader: the registers that come in, for one that only passes its control points on
-    std::map<u32, u32> prefix;  // SRV slot -> extra texels before the first element for Vulkan alignment
+    std::map<u32, Texels> texels;  // by SRV slot, where it is not the usual
     std::vector<StreamOut> so;
     u32 so_stride[4] = {};
     u32 so_id = 0;              // which declaration that is
     bool operator==(const Key& o) const {
-        if (prefix != o.prefix) return false;
+        if (texels != o.texels) return false;
         if (link_all != o.link_all || dual_source != o.dual_source || second_first != o.second_first || patch != o.patch || pass != o.pass || so_id != o.so_id) return false;
         for (int i = 0; i < 32; ++i) if (in[i] != o.in[i]) return false;
         for (int i = 0; i < 8; ++i) if (out[i] != o.out[i]) return false;
@@ -69,6 +78,8 @@ bool translate(const u32* code, u32 words, const Key& key, u32 set, std::vector<
 void write_older();
 // Past the end of a typed buffer some GPUs read an alpha of one: shaders look for themselves then.
 void check_buffers();
+// How many texels fit in one view of a typed buffer: 2 to the power of this.
+void texels_in_view(u32 log2);
 // For a GPU where a pixel cannot be dropped and go on for its neighbours' sake: it ends there.
 void kill_pixels();
 

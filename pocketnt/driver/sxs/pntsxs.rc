@@ -1,0 +1,6 @@
+// Windows Installer asks for the version of sxs.dll to know whether it can install assemblies.
+1 VERSIONINFO
+FILEVERSION 10,0,26100,1
+PRODUCTVERSION 10,0,26100,1
+BEGIN
+END

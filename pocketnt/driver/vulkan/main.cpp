@@ -100,6 +100,37 @@ struct CommandPoolState {
     VkCommandPool pool = VK_NULL_HANDLE;
 };
 
+struct RenderPassState {
+    u64 owner_device = 0;
+    VkDevice device = VK_NULL_HANDLE;
+    VkRenderPass rp = VK_NULL_HANDLE;
+};
+
+struct FramebufferState {
+    u64 owner_device = 0;
+    VkDevice device = VK_NULL_HANDLE;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+};
+
+struct PipelineLayoutState {
+    u64 owner_device = 0;
+    VkDevice device = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+};
+
+struct PipelineState {
+    u64 owner_device = 0;
+    VkDevice device = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+};
+
+struct CommandBufferState {
+    u64 owner_device = 0;
+    VkDevice device = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+};
+
 struct VulkanDaemon final : ControlHandler, Backend {
     Header* header = nullptr;
     VkInstance instance = VK_NULL_HANDLE;
@@ -116,6 +147,11 @@ struct VulkanDaemon final : ControlHandler, Backend {
     HandleTable<FenceState> fences;
     HandleTable<SemaphoreState> semaphores;
     HandleTable<CommandPoolState> command_pools;
+    HandleTable<RenderPassState> render_passes;
+    HandleTable<FramebufferState> framebuffers;
+    HandleTable<PipelineLayoutState> pipeline_layouts;
+    HandleTable<PipelineState> pipelines;
+    HandleTable<CommandBufferState> command_buffers;
     u32 next_mem_id = 1;
 
     bool init(bool probe) {
@@ -338,7 +374,12 @@ struct VulkanDaemon final : ControlHandler, Backend {
             if (st->device != VK_NULL_HANDLE) {
                 vkDeviceWaitIdle(st->device);
                 auto owned = [dh](const auto& o) { return o.owner_device == dh; };
+                (void)command_buffers.take_if(owned);
                 for (auto& p : command_pools.take_if(owned)) vkDestroyCommandPool(p->device, p->pool, nullptr);
+                for (auto& pl : pipelines.take_if(owned)) vkDestroyPipeline(pl->device, pl->pipeline, nullptr);
+                for (auto& lo : pipeline_layouts.take_if(owned)) vkDestroyPipelineLayout(lo->device, lo->layout, nullptr);
+                for (auto& fb : framebuffers.take_if(owned)) vkDestroyFramebuffer(fb->device, fb->fb, nullptr);
+                for (auto& rp : render_passes.take_if(owned)) vkDestroyRenderPass(rp->device, rp->rp, nullptr);
                 for (auto& iv : image_views.take_if(owned)) vkDestroyImageView(iv->device, iv->view, nullptr);
                 for (auto& im : images.take_if(owned)) vkDestroyImage(im->device, im->image, nullptr);
                 for (auto& b : buffers.take_if(owned)) vkDestroyBuffer(b->device, b->buffer, nullptr);
@@ -743,6 +784,7 @@ struct VulkanDaemon final : ControlHandler, Backend {
             auto st = command_pools.get(req.handle);
             if (!st || st->owner_device != req.device) return -1;
             command_pools.erase(req.handle);
+            (void)command_buffers.take_if([&](const CommandBufferState& c) { return c.pool == st->pool; });  // they go with it
             if (st->pool != VK_NULL_HANDLE) vkDestroyCommandPool(st->device, st->pool, nullptr);
             return 0;
         }
@@ -753,6 +795,458 @@ struct VulkanDaemon final : ControlHandler, Backend {
             auto st = command_pools.get(req.pool);
             if (!st || st->owner_device != req.device) return -1;
             return vkResetCommandPool(st->device, st->pool, req.flags) == VK_SUCCESS ? 0 : -1;
+        }
+        case Op::CreateRenderPass: {
+            if (in_size < sizeof(CreateRenderPassReq)) return -1;
+            CreateRenderPassReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto dev = devices.get(req.device);
+            if (!dev) return -1;
+            VkAttachmentDescription att{};
+            att.format = static_cast<VkFormat>(req.color_format);
+            att.samples = VK_SAMPLE_COUNT_1_BIT;
+            att.loadOp = static_cast<VkAttachmentLoadOp>(req.load_op);
+            att.storeOp = static_cast<VkAttachmentStoreOp>(req.store_op);
+            att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            att.initialLayout = static_cast<VkImageLayout>(req.initial_layout);
+            att.finalLayout = static_cast<VkImageLayout>(req.final_layout);
+            VkAttachmentReference cref{0, static_cast<VkImageLayout>(req.attachment_layout)};
+            VkSubpassDescription sub{};
+            sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            sub.colorAttachmentCount = 1;
+            sub.pColorAttachments = &cref;
+            VkRenderPassCreateInfo rci{};
+            rci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+            rci.attachmentCount = 1;
+            rci.pAttachments = &att;
+            rci.subpassCount = 1;
+            rci.pSubpasses = &sub;
+            VkRenderPass rp = VK_NULL_HANDLE;
+            if (vkCreateRenderPass(dev->device, &rci, nullptr, &rp) != VK_SUCCESS || rp == VK_NULL_HANDLE) return -1;
+            auto st = std::make_shared<RenderPassState>();
+            st->owner_device = req.device;
+            st->device = dev->device;
+            st->rp = rp;
+            const u64 h = render_passes.insert(std::move(st));
+            if (!h) { vkDestroyRenderPass(dev->device, rp, nullptr); return -1; }
+            out.resize(sizeof(u64));
+            std::memcpy(out.data(), &h, sizeof(h));
+            return 0;
+        }
+        case Op::DestroyRenderPass: {
+            if (in_size < sizeof(DestroyResourceReq)) return -1;
+            DestroyResourceReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto st = render_passes.get(req.handle);
+            if (!st || st->owner_device != req.device) return -1;
+            render_passes.erase(req.handle);
+            vkDestroyRenderPass(st->device, st->rp, nullptr);
+            return 0;
+        }
+        case Op::CreateFramebuffer: {
+            if (in_size < sizeof(CreateFramebufferReq)) return -1;
+            CreateFramebufferReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto rps = render_passes.get(req.render_pass);
+            auto ivs = image_views.get(req.color_view);
+            if (!rps || !ivs || rps->owner_device != req.device || ivs->owner_device != req.device) return -1;
+            if (!req.width || !req.height || !req.layers) return -1;
+            VkFramebufferCreateInfo fci{};
+            fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            fci.renderPass = rps->rp;
+            fci.attachmentCount = 1;
+            fci.pAttachments = &ivs->view;
+            fci.width = req.width;
+            fci.height = req.height;
+            fci.layers = req.layers;
+            VkFramebuffer fb = VK_NULL_HANDLE;
+            if (vkCreateFramebuffer(rps->device, &fci, nullptr, &fb) != VK_SUCCESS || fb == VK_NULL_HANDLE) return -1;
+            auto st = std::make_shared<FramebufferState>();
+            st->owner_device = req.device;
+            st->device = rps->device;
+            st->fb = fb;
+            const u64 h = framebuffers.insert(std::move(st));
+            if (!h) { vkDestroyFramebuffer(rps->device, fb, nullptr); return -1; }
+            out.resize(sizeof(u64));
+            std::memcpy(out.data(), &h, sizeof(h));
+            return 0;
+        }
+        case Op::DestroyFramebuffer: {
+            if (in_size < sizeof(DestroyResourceReq)) return -1;
+            DestroyResourceReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto st = framebuffers.get(req.handle);
+            if (!st || st->owner_device != req.device) return -1;
+            framebuffers.erase(req.handle);
+            vkDestroyFramebuffer(st->device, st->fb, nullptr);
+            return 0;
+        }
+        case Op::CreatePipelineLayout: {
+            const u64 dh = read_handle(in, in_size);
+            auto dev = devices.get(dh);
+            if (!dev) return -1;
+            VkPipelineLayoutCreateInfo lci{};
+            lci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            VkPipelineLayout lo = VK_NULL_HANDLE;
+            if (vkCreatePipelineLayout(dev->device, &lci, nullptr, &lo) != VK_SUCCESS || lo == VK_NULL_HANDLE) return -1;
+            auto st = std::make_shared<PipelineLayoutState>();
+            st->owner_device = dh;
+            st->device = dev->device;
+            st->layout = lo;
+            const u64 h = pipeline_layouts.insert(std::move(st));
+            if (!h) { vkDestroyPipelineLayout(dev->device, lo, nullptr); return -1; }
+            out.resize(sizeof(u64));
+            std::memcpy(out.data(), &h, sizeof(h));
+            return 0;
+        }
+        case Op::DestroyPipelineLayout: {
+            if (in_size < sizeof(DestroyResourceReq)) return -1;
+            DestroyResourceReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto st = pipeline_layouts.get(req.handle);
+            if (!st || st->owner_device != req.device) return -1;
+            pipeline_layouts.erase(req.handle);
+            vkDestroyPipelineLayout(st->device, st->layout, nullptr);
+            return 0;
+        }
+        case Op::CreateGraphicsPipeline: {
+            if (in_size < sizeof(CreateGraphicsPipelineReq)) return -1;
+            CreateGraphicsPipelineReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto rps = render_passes.get(req.render_pass);
+            auto los = pipeline_layouts.get(req.layout);
+            auto vsh = shaders.get(req.vert_shader);
+            auto fsh = shaders.get(req.frag_shader);
+            if (!rps || !los || !vsh || !fsh) return -1;
+            if (rps->owner_device != req.device || los->owner_device != req.device ||
+                vsh->owner_device != req.device || fsh->owner_device != req.device) return -1;
+            VkPipelineShaderStageCreateInfo stages[2]{};
+            stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+            stages[0].module = vsh->module;
+            stages[0].pName = "main";
+            stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+            stages[1].module = fsh->module;
+            stages[1].pName = "main";
+            VkPipelineVertexInputStateCreateInfo vis{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+            VkPipelineInputAssemblyStateCreateInfo ias{};
+            ias.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+            ias.topology = static_cast<VkPrimitiveTopology>(req.topology);
+            VkViewport vp{req.viewport[0], req.viewport[1], req.viewport[2], req.viewport[3], req.viewport[4], req.viewport[5]};
+            VkRect2D sc{{req.scissor_x, req.scissor_y}, {req.scissor_width, req.scissor_height}};
+            VkPipelineViewportStateCreateInfo vps{};
+            vps.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+            vps.viewportCount = 1;
+            vps.pViewports = &vp;
+            vps.scissorCount = 1;
+            vps.pScissors = &sc;
+            VkPipelineRasterizationStateCreateInfo rs{};
+            rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+            rs.polygonMode = VK_POLYGON_MODE_FILL;
+            rs.cullMode = req.cull_mode;
+            rs.frontFace = static_cast<VkFrontFace>(req.front_face);
+            rs.lineWidth = req.line_width;
+            VkPipelineMultisampleStateCreateInfo ms{};
+            ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+            ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineColorBlendAttachmentState cba{};
+            cba.colorWriteMask = req.color_write_mask;
+            VkPipelineColorBlendStateCreateInfo cb{};
+            cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+            cb.attachmentCount = 1;
+            cb.pAttachments = &cba;
+            VkGraphicsPipelineCreateInfo pci{};
+            pci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+            pci.stageCount = 2;
+            pci.pStages = stages;
+            pci.pVertexInputState = &vis;
+            pci.pInputAssemblyState = &ias;
+            pci.pViewportState = &vps;
+            pci.pRasterizationState = &rs;
+            pci.pMultisampleState = &ms;
+            pci.pColorBlendState = &cb;
+            pci.layout = los->layout;
+            pci.renderPass = rps->rp;
+            VkPipeline pl = VK_NULL_HANDLE;
+            if (vkCreateGraphicsPipelines(rps->device, VK_NULL_HANDLE, 1, &pci, nullptr, &pl) != VK_SUCCESS || pl == VK_NULL_HANDLE)
+                return -1;
+            auto st = std::make_shared<PipelineState>();
+            st->owner_device = req.device;
+            st->device = rps->device;
+            st->pipeline = pl;
+            const u64 h = pipelines.insert(std::move(st));
+            if (!h) { vkDestroyPipeline(rps->device, pl, nullptr); return -1; }
+            out.resize(sizeof(u64));
+            std::memcpy(out.data(), &h, sizeof(h));
+            return 0;
+        }
+        case Op::DestroyPipeline: {
+            if (in_size < sizeof(DestroyResourceReq)) return -1;
+            DestroyResourceReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto st = pipelines.get(req.handle);
+            if (!st || st->owner_device != req.device) return -1;
+            pipelines.erase(req.handle);
+            vkDestroyPipeline(st->device, st->pipeline, nullptr);
+            return 0;
+        }
+        case Op::AllocateCommandBuffers: {
+            if (in_size < sizeof(AllocateCmdBufReq)) return -1;
+            AllocateCmdBufReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto ps = command_pools.get(req.command_pool);
+            if (!ps || ps->owner_device != req.device) return -1;
+            VkCommandBufferAllocateInfo ai{};
+            ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            ai.commandPool = ps->pool;
+            ai.level = static_cast<VkCommandBufferLevel>(req.level);
+            ai.commandBufferCount = 1;
+            VkCommandBuffer cmd = VK_NULL_HANDLE;
+            if (vkAllocateCommandBuffers(ps->device, &ai, &cmd) != VK_SUCCESS || cmd == VK_NULL_HANDLE) return -1;
+            auto st = std::make_shared<CommandBufferState>();
+            st->owner_device = req.device;
+            st->device = ps->device;
+            st->pool = ps->pool;
+            st->cmd = cmd;
+            const u64 h = command_buffers.insert(std::move(st));
+            if (!h) { vkFreeCommandBuffers(ps->device, ps->pool, 1, &cmd); return -1; }
+            out.resize(sizeof(u64));
+            std::memcpy(out.data(), &h, sizeof(h));
+            return 0;
+        }
+        case Op::FreeCommandBuffers: {
+            if (in_size < sizeof(DestroyResourceReq)) return -1;
+            DestroyResourceReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto st = command_buffers.get(req.handle);
+            if (!st || st->owner_device != req.device) return -1;
+            command_buffers.erase(req.handle);
+            vkFreeCommandBuffers(st->device, st->pool, 1, &st->cmd);
+            return 0;
+        }
+        case Op::BeginCommandBuffer: {
+            if (in_size < sizeof(BeginCmdBufReq)) return -1;
+            BeginCmdBufReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto st = command_buffers.get(req.cmd);
+            if (!st || st->owner_device != req.device) return -1;
+            VkCommandBufferBeginInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bi.flags = req.flags;
+            return vkBeginCommandBuffer(st->cmd, &bi) == VK_SUCCESS ? 0 : -1;
+        }
+        case Op::EndCommandBuffer: {
+            if (in_size < sizeof(DestroyResourceReq)) return -1;
+            DestroyResourceReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto st = command_buffers.get(req.handle);
+            if (!st || st->owner_device != req.device) return -1;
+            return vkEndCommandBuffer(st->cmd) == VK_SUCCESS ? 0 : -1;
+        }
+        case Op::CmdBeginRenderPass: {
+            if (in_size < sizeof(CmdBeginRenderPassReq)) return -1;
+            CmdBeginRenderPassReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            auto rps = render_passes.get(req.render_pass);
+            auto fbs = framebuffers.get(req.framebuffer);
+            if (!cs || !rps || !fbs) return -1;
+            if (cs->owner_device != req.device || rps->owner_device != req.device || fbs->owner_device != req.device) return -1;
+            VkClearValue clear{};
+            std::memcpy(clear.color.float32, req.clear_rgba, sizeof(req.clear_rgba));
+            VkRenderPassBeginInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            bi.renderPass = rps->rp;
+            bi.framebuffer = fbs->fb;
+            bi.renderArea = {{req.x, req.y}, {req.width, req.height}};
+            bi.clearValueCount = 1;
+            bi.pClearValues = &clear;
+            vkCmdBeginRenderPass(cs->cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+            return 0;
+        }
+        case Op::CmdEndRenderPass: {
+            if (in_size < sizeof(DestroyResourceReq)) return -1;
+            DestroyResourceReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.handle);
+            if (!cs || cs->owner_device != req.device) return -1;
+            vkCmdEndRenderPass(cs->cmd);
+            return 0;
+        }
+        case Op::CmdBindPipeline: {
+            if (in_size < sizeof(CmdBindPipelineReq)) return -1;
+            CmdBindPipelineReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            auto pl = pipelines.get(req.pipeline);
+            if (!cs || !pl || cs->owner_device != req.device || pl->owner_device != req.device) return -1;
+            vkCmdBindPipeline(cs->cmd, static_cast<VkPipelineBindPoint>(req.bind_point), pl->pipeline);
+            return 0;
+        }
+        case Op::CmdDraw: {
+            if (in_size < sizeof(CmdDrawReq)) return -1;
+            CmdDrawReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            if (!cs || cs->owner_device != req.device) return -1;
+            vkCmdDraw(cs->cmd, req.vertex_count, req.instance_count, req.first_vertex, req.first_instance);
+            return 0;
+        }
+        case Op::CmdDrawIndexed: {
+            if (in_size < sizeof(CmdDrawIndexedReq)) return -1;
+            CmdDrawIndexedReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            if (!cs || cs->owner_device != req.device) return -1;
+            vkCmdDrawIndexed(cs->cmd, req.index_count, req.instance_count, req.first_index, req.vertex_offset,
+                             req.first_instance);
+            return 0;
+        }
+        case Op::QueueSubmit: {
+            if (in_size < sizeof(SubmitCmdReq)) return -1;
+            SubmitCmdReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto dev = devices.get(req.device);
+            auto cs = command_buffers.get(req.cmd);
+            if (!dev || !cs || cs->owner_device != req.device) return -1;
+            VkFence fence = VK_NULL_HANDLE;
+            if (req.fence) {
+                auto fs = fences.get(req.fence);
+                if (!fs || fs->owner_device != req.device) return -1;
+                fence = fs->fence;
+            }
+            VkSemaphore wait_sem = VK_NULL_HANDLE, sig_sem = VK_NULL_HANDLE;
+            VkPipelineStageFlags wait_stage = req.wait_stage;
+            if (req.wait_semaphore) {
+                auto ws = semaphores.get(req.wait_semaphore);
+                if (!ws || ws->owner_device != req.device) return -1;
+                wait_sem = ws->semaphore;
+            }
+            if (req.signal_semaphore) {
+                auto ss = semaphores.get(req.signal_semaphore);
+                if (!ss || ss->owner_device != req.device) return -1;
+                sig_sem = ss->semaphore;
+            }
+            VkSubmitInfo si{};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.waitSemaphoreCount = wait_sem ? 1 : 0;
+            si.pWaitSemaphores = wait_sem ? &wait_sem : nullptr;
+            si.pWaitDstStageMask = wait_sem ? &wait_stage : nullptr;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &cs->cmd;
+            si.signalSemaphoreCount = sig_sem ? 1 : 0;
+            si.pSignalSemaphores = sig_sem ? &sig_sem : nullptr;
+            return vkQueueSubmit(dev->queue, 1, &si, fence) == VK_SUCCESS ? 0 : -1;
+        }
+        case Op::CmdCopyImageToBuffer: {
+            if (in_size < sizeof(CmdCopyImageToBufferReq)) return -1;
+            CmdCopyImageToBufferReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            auto im = images.get(req.src_image);
+            auto buf = buffers.get(req.dst_buffer);
+            if (!cs || !im || !buf) return -1;
+            if (cs->owner_device != req.device || im->owner_device != req.device || buf->owner_device != req.device) return -1;
+            if (!req.width || !req.height || !req.depth) return -1;
+            VkBufferImageCopy region{};
+            region.bufferOffset = req.buffer_offset;
+            region.bufferRowLength = req.row_length;
+            region.bufferImageHeight = req.image_height;
+            region.imageSubresource = {req.aspect_mask, req.mip_level, req.base_layer, req.layer_count};
+            region.imageOffset = {req.x, req.y, req.z};
+            region.imageExtent = {req.width, req.height, req.depth};
+            vkCmdCopyImageToBuffer(cs->cmd, im->image, static_cast<VkImageLayout>(req.src_layout), buf->buffer, 1, &region);
+            return 0;
+        }
+        case Op::ReadMemory: {
+            if (in_size < sizeof(MemoryIoReq)) return -1;
+            MemoryIoReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto mst = memories.get(req.memory);
+            if (!mst || mst->owner_device != req.device) return -1;
+            if (!req.size || req.size > kMaxQueryBytes || req.offset > mst->size || req.size > mst->size - req.offset)
+                return -1;
+            void* mapped = nullptr;
+            if (vkMapMemory(mst->device, mst->memory, req.offset, req.size, 0, &mapped) != VK_SUCCESS || !mapped)
+                return -1;
+            out.resize(req.size);
+            std::memcpy(out.data(), mapped, req.size);
+            vkUnmapMemory(mst->device, mst->memory);
+            return 0;
+        }
+        case Op::WriteMemory: {
+            if (in_size < sizeof(MemoryIoReq)) return -1;
+            MemoryIoReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto mst = memories.get(req.memory);
+            if (!mst || mst->owner_device != req.device) return -1;
+            if (!req.size || req.size > kMaxQueryBytes || req.offset > mst->size || req.size > mst->size - req.offset)
+                return -1;
+            if (sizeof(req) + req.size > in_size) return -1;
+            void* mapped = nullptr;
+            if (vkMapMemory(mst->device, mst->memory, req.offset, req.size, 0, &mapped) != VK_SUCCESS || !mapped)
+                return -1;
+            std::memcpy(mapped, in + sizeof(req), req.size);
+            vkUnmapMemory(mst->device, mst->memory);
+            return 0;
+        }
+        case Op::CmdBindVertexBuffers: {
+            if (in_size < sizeof(CmdBindVertexBufferReq)) return -1;
+            CmdBindVertexBufferReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            auto buf = buffers.get(req.buffer);
+            if (!cs || !buf || cs->owner_device != req.device || buf->owner_device != req.device) return -1;
+            const VkDeviceSize off = req.offset;
+            vkCmdBindVertexBuffers(cs->cmd, req.binding, 1, &buf->buffer, &off);
+            return 0;
+        }
+        case Op::CmdBindIndexBuffer: {
+            if (in_size < sizeof(CmdBindIndexBufferReq)) return -1;
+            CmdBindIndexBufferReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            auto buf = buffers.get(req.buffer);
+            if (!cs || !buf || cs->owner_device != req.device || buf->owner_device != req.device) return -1;
+            vkCmdBindIndexBuffer(cs->cmd, buf->buffer, req.offset, static_cast<VkIndexType>(req.index_type));
+            return 0;
+        }
+        case Op::CmdCopyBuffer: {
+            if (in_size < sizeof(CmdCopyBufferReq)) return -1;
+            CmdCopyBufferReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            auto src = buffers.get(req.src_buffer);
+            auto dst = buffers.get(req.dst_buffer);
+            if (!cs || !src || !dst || cs->owner_device != req.device || src->owner_device != req.device ||
+                dst->owner_device != req.device || !req.size) return -1;
+            if (req.src_offset > src->size || req.size > src->size - req.src_offset) return -1;
+            if (req.dst_offset > dst->size || req.size > dst->size - req.dst_offset) return -1;
+            VkBufferCopy copy{req.src_offset, req.dst_offset, req.size};
+            vkCmdCopyBuffer(cs->cmd, src->buffer, dst->buffer, 1, &copy);
+            return 0;
+        }
+        case Op::CmdSetViewport: {
+            if (in_size < sizeof(CmdSetViewportReq)) return -1;
+            CmdSetViewportReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            if (!cs || cs->owner_device != req.device) return -1;
+            VkViewport vp{req.x, req.y, req.width, req.height, req.min_depth, req.max_depth};
+            vkCmdSetViewport(cs->cmd, 0, 1, &vp);
+            return 0;
+        }
+        case Op::CmdSetScissor: {
+            if (in_size < sizeof(CmdSetScissorReq)) return -1;
+            CmdSetScissorReq req{};
+            std::memcpy(&req, in, sizeof(req));
+            auto cs = command_buffers.get(req.cmd);
+            if (!cs || cs->owner_device != req.device) return -1;
+            VkRect2D sc{{req.x, req.y}, {req.width, req.height}};
+            vkCmdSetScissor(cs->cmd, 0, 1, &sc);
+            return 0;
         }
         default:
             return -1;

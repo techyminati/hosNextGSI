@@ -9,6 +9,7 @@ namespace dxbc {
 namespace {
 
 bool g_check_buffers = false, g_kill = false;
+u32 g_view_bits = 27;
 
 using namespace spv;
 
@@ -107,6 +108,7 @@ private:
         Dim dim = Unknown;
         T t = F;
         u32 image = 0, var = 0, stride = 0;
+        u32 parts = 1;  // of a typed buffer
         u32 counter = 0;
     };
     std::map<u32, u32> cbs_, samplers_;
@@ -909,10 +911,10 @@ private:
 
     // ---- declarations ----
 
-    void slot(Kind k, Dim d, u32 i, u32 base, u32 var) {
+    void slot(Kind k, Dim d, u32 i, u32 base, u32 var, u32 count = 1) {
         m_.decorate(var, DescriptorSet, {set_});
         m_.decorate(var, Binding, {base + i});
-        info_.slots.push_back({k, d, u8(i), base + i});
+        info_.slots.push_back({k, d, u8(i), base + i, count});
     }
 
     u32 image_type(Dim d, T t, bool storage, u32 format) {
@@ -985,8 +987,9 @@ private:
             r.t = return_type(code_[at_]);
             r.kind = d == Buffer ? Kind::TypedBuffer : Kind::Texture;
             r.image = image_type(d, r.t, false, 0);
-            r.var = m_.global(UniformConstant, r.image);
-            slot(r.kind, d, i, kResources, r.var);
+            if (auto it = key_.texels.find(i); d == Buffer && it != key_.texels.end()) r.parts = it->second.parts;
+            r.var = m_.global(UniformConstant, r.parts > 1 ? m_.array(r.image, r.parts) : r.image);
+            slot(r.kind, d, i, kResources, r.var, r.parts);
             srvs_[i] = r;
             break;
         }
@@ -1416,10 +1419,40 @@ private:
     }
     u32 prefix_of(const Operand& o, const Resource& r) {
         if (r.kind != Kind::TypedBuffer) return 0;
-        auto it = key_.prefix.find(o.idx[0].imm);
-        return it == key_.prefix.end() ? 0 : it->second;
+        auto it = key_.texels.find(o.idx[0].imm);
+        return it == key_.texels.end() ? 0 : it->second.prefix;
     }
-    u32 image(const Resource& r) { return m_.op(OpLoad, r.image, {r.var}); }
+    u32 image(const Resource& r, u32 part = 0) {
+        return m_.op(OpLoad, r.image, {r.parts > 1 ? m_.op(OpAccessChain, m_.pointer(UniformConstant, r.image), {r.var, m_.cu(part)}) : r.var});
+    }
+    // How many texels a typed buffer has, with those before its first.
+    u32 texel_count(const Resource& r) {
+        m_.cap(50);  // ImageQuery
+        u32 n = m_.op(OpBitcast, m_.uint(), {m_.op(OpImageQuerySize, m_.sint(), {image(r, r.parts - 1)})});
+        return r.parts > 1 ? m_.op(OpIAdd, m_.uint(), {n, m_.cu((r.parts - 1) << g_view_bits)}) : n;
+    }
+    // A texel of a buffer in several views. The views are named one by one, since not every GPU can compute which it is.
+    u32 fetch_part(const Resource& r, u32 at) {
+        const u32 t = type(r.t, 4), i = m_.op(OpBitcast, m_.uint(), {at});
+        const u32 which = m_.op(OpShiftRightLogical, m_.uint(), {i, m_.cu(g_view_bits)});
+        const u32 in = m_.op(OpBitcast, m_.sint(), {m_.op(OpBitwiseAnd, m_.uint(), {i, m_.cu((1u << g_view_bits) - 1)})});
+        const u32 merge = m_.id(), beyond = m_.id();
+        std::vector<u32> cases{which, beyond}, values{m_.null(t), beyond};
+        for (u32 p = 0; p < r.parts; ++p) cases.push_back(p), cases.push_back(m_.id());
+        m_.put(OpSelectionMerge, {merge, 0});
+        m_.put(OpSwitch, cases);
+        for (u32 p = 0; p < r.parts; ++p) {
+            const u32 here = cases[3 + p * 2];
+            m_.label(here);
+            values.push_back(m_.op(OpImageFetch, t, {image(r, p), in}));
+            values.push_back(here);
+            m_.put(OpBranch, {merge});
+        }
+        m_.label(beyond);
+        m_.put(OpBranch, {merge});
+        m_.label(merge);
+        return m_.op(OpPhi, t, values);
+    }
 
     bool texture(u32 op, u32 token, const int* off) {
         bool offsets = off[0] || off[1] || off[2];
@@ -1484,7 +1517,8 @@ private:
         case LD: case LD_MS: {
             Operand to = operand(), at = operand(), res = operand();
             Resource& r = resource(res);
-            std::vector<u32> a{image(r)};
+            std::vector<u32> a;
+            if (r.parts == 1) a.push_back(image(r));
             u32 xy = src(at, low(coords(r.dim)), I);
             if (offsets) {  // added here: a constant offset is not allowed with every image
                 int n = int(coords(r.dim)), s = int(spatial(r.dim));
@@ -1497,10 +1531,9 @@ private:
             a.push_back(prefix ? m_.op(OpIAdd, m_.sint(), {xy, m_.ci(prefix)}) : xy);
             if (op == LD_MS) a.push_back(64), a.push_back(scalar(operand(), I));
             else if (r.dim != Buffer) a.push_back(2), a.push_back(src(at, 8, I));
-            u32 v = m_.op(OpImageFetch, type(r.t, 4), a);
+            u32 v = r.parts > 1 ? fetch_part(r, a[0]) : m_.op(OpImageFetch, type(r.t, 4), a);
             if (r.dim == Buffer && (g_check_buffers || prefix)) {
-                m_.cap(50);  // ImageQuery
-                u32 end = m_.op(OpBitcast, m_.uint(), {m_.op(OpImageQuerySize, m_.sint(), {a[0]})});
+                u32 end = texel_count(r);
                 if (prefix) end = m_.op(OpISub, m_.uint(), {end, m_.cu(prefix)});
                 u32 in = m_.op(OpULessThan, m_.bool_(), {m_.op(OpBitcast, m_.uint(), {xy}), end});
                 v = m_.op(OpSelect, type(r.t, 4), {m_.op(OpCompositeConstruct, m_.bool_(4), {in, in, in, in}), v, m_.null(type(r.t, 4))});
@@ -1552,8 +1585,7 @@ private:
             Resource& r = resource(res);
             u32 v;
             if (r.kind == Kind::TypedBuffer || r.kind == Kind::ImageBuffer) {
-                m_.cap(50);
-                v = m_.op(OpBitcast, m_.uint(), {m_.op(OpImageQuerySize, m_.sint(), {image(r)})});
+                v = texel_count(r);
                 if (u32 prefix = prefix_of(res, r)) v = m_.op(OpISub, m_.uint(), {v, m_.cu(prefix)});
             } else {
                 v = m_.op(OpArrayLength, m_.uint(), {r.var, 0});
@@ -1989,6 +2021,7 @@ public:
 
 void write_older() { g_spirv = 0x00010400; }
 void check_buffers() { g_check_buffers = true; }
+void texels_in_view(u32 log2) { g_view_bits = log2; }
 void kill_pixels() { g_kill = true; }
 
 bool translate(const u32* code, u32 words, const Key& key, u32 set, std::vector<u32>& out, Info& info, std::string& error) {

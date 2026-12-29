@@ -68,6 +68,34 @@ public:
     bool device_wait_idle(u64 device);
     bool queue_wait_idle(u64 device);
 
+    // Offscreen render pass, framebuffer, pipeline, command buffer recording, and submit.
+    bool create_render_pass(const CreateRenderPassReq& req, u64& out_handle);
+    bool destroy_render_pass(u64 device, u64 handle);
+    bool create_framebuffer(const CreateFramebufferReq& req, u64& out_handle);
+    bool destroy_framebuffer(u64 device, u64 handle);
+    bool create_pipeline_layout(u64 device, u64& out_handle);
+    bool destroy_pipeline_layout(u64 device, u64 handle);
+    bool create_graphics_pipeline(const CreateGraphicsPipelineReq& req, u64& out_handle);
+    bool destroy_pipeline(u64 device, u64 handle);
+    bool allocate_command_buffer(u64 device, u64 pool, u32 level, u64& out_handle);
+    bool free_command_buffer(u64 device, u64 handle);
+    bool begin_command_buffer(u64 device, u64 cmd, u32 flags);
+    bool end_command_buffer(u64 device, u64 cmd);
+    bool cmd_begin_render_pass(const CmdBeginRenderPassReq& req);
+    bool cmd_end_render_pass(u64 device, u64 cmd);
+    bool cmd_bind_pipeline(u64 device, u64 cmd, u64 pipeline, u32 bind_point);
+    bool cmd_draw(const CmdDrawReq& req);
+    bool cmd_draw_indexed(const CmdDrawIndexedReq& req);
+    bool queue_submit(const SubmitCmdReq& req);
+    bool cmd_copy_image_to_buffer(const CmdCopyImageToBufferReq& req);
+    bool read_memory(u64 device, u64 memory, u64 offset, void* out_data, u64 size);
+    bool write_memory(u64 device, u64 memory, u64 offset, const void* in_data, u64 size);
+    bool cmd_bind_vertex_buffer(const CmdBindVertexBufferReq& req);
+    bool cmd_bind_index_buffer(const CmdBindIndexBufferReq& req);
+    bool cmd_copy_buffer(const CmdCopyBufferReq& req);
+    bool cmd_set_viewport(const CmdSetViewportReq& req);
+    bool cmd_set_scissor(const CmdSetScissorReq& req);
+
     // Maps a page-aligned host-allocated memory FD (e.g. dma_buf / memfd) into guest memory.
     bool map_memory(u32 flags, u64 size, u32& out_id, u64& out_guest_addr);
 

@@ -8,6 +8,7 @@
 //
 // `pntgpu --probe` only finds out whether the driver has what this takes, and draws a little to be sure. It prints
 // what it is, and in the end "ok" or "no" and the reason; a driver that crashes ends it before that.
+#include <android/hardware_buffer.h>
 #include <fcntl.h>
 #include <linux/futex.h>
 #include <pthread.h>
@@ -19,9 +20,11 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
+#include <vulkan/vulkan_android.h>
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <condition_variable>
 #include <cstdarg>
@@ -95,6 +98,7 @@ VkQueue g_queue;
 VkPhysicalDeviceMemoryProperties g_memory;
 bool g_custom_border = false, g_stream_queries = false;
 VkPhysicalDeviceProperties g_props;
+u32 g_view_bits;  // a view of a typed buffer holds 2 to the power of this texels
 PFN_vkGetMemoryFdKHR p_fd;
 PFN_vkCmdBindTransformFeedbackBuffersEXT p_bind_xfb;
 PFN_vkCmdBeginTransformFeedbackEXT p_begin_xfb;
@@ -106,6 +110,7 @@ bool g_divisor = false, g_null = false;
 bool g_old = false;
 bool g_dma_buf = false;
 PFN_vkGetMemoryFdPropertiesKHR p_fd_types;
+PFN_vkGetAndroidHardwareBufferPropertiesANDROID p_android;
 VkPhysicalDeviceFeatures g_can;
 
 // These are of Vulkan 1.2 and 1.3: an older driver may have them as extensions.
@@ -195,6 +200,9 @@ void init_device() {
         log("[gpu] %s, Vulkan %u.%u.%u, driver %x", g_props.deviceName, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v),
             VK_API_VERSION_PATCH(v), g_props.driverVersion);
     }
+    if (lacks("texels")) g_props.limits.maxTexelBufferElements = 65536;
+    g_view_bits = std::min<u32>(27, u32(std::bit_width(g_props.limits.maxTexelBufferElements)) - 1);
+    dxbc::texels_in_view(g_view_bits);
     if (lacks("align")) g_props.limits.minTexelBufferOffsetAlignment = std::max<VkDeviceSize>(g_props.limits.minTexelBufferOffsetAlignment, 64);
     if (g_props.apiVersion < VK_API_VERSION_1_1) die("Vulkan is older than 1.1", int(g_props.apiVersion));
     const bool new_api = g_props.apiVersion >= VK_API_VERSION_1_3;
@@ -224,6 +232,7 @@ void init_device() {
         return false;
     };
     if (want("VK_KHR_external_memory_fd")) g_dma_buf = want("VK_EXT_external_memory_dma_buf");
+    if (want("VK_ANDROID_external_memory_android_hardware_buffer")) want("VK_EXT_queue_family_foreign");
     if (g_verbose) log("[gpu] %s, %u vertex bindings", g_props.deviceName, g_props.limits.maxVertexInputBindings);
     VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &v13};
@@ -303,7 +312,8 @@ void init_device() {
         proc(p_end_xfb, "vkCmdEndTransformFeedbackEXT");
         if (draws_streamed) proc(p_draw_xfb, "vkCmdDrawIndirectByteCountEXT");
     }
-    if (!p_fd) die("no vkGetMemoryFdKHR");
+    proc(p_android, "vkGetAndroidHardwareBufferPropertiesANDROID");
+    if (!p_fd && !p_android) die("no vkGetMemoryFdKHR");
     proc(p_fd_types, "vkGetMemoryFdPropertiesKHR");
 
     auto missing = [](std::initializer_list<VkFormat> formats, VkFormatFeatureFlags need) {
@@ -403,24 +413,64 @@ int linux_memory(u64 size, bool& cached) {
     return int(r.fd);
 }
 
+// Android's own memory, which every driver has to take. Its file comes out where Android passes such memory to another process.
+int android_memory(u64 size, AHardwareBuffer*& b) {
+    AHardwareBuffer_Desc d{};
+    d.width = u32(size);
+    d.height = d.layers = 1;
+    d.format = AHARDWAREBUFFER_FORMAT_BLOB;
+    d.usage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER;
+    if (size > INT32_MAX || AHardwareBuffer_allocate(&d, &b)) return b = nullptr, -1;
+    int ends[2], fd = -1;
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends)) return -1;
+    if (AHardwareBuffer_sendHandleToUnixSocket(b, ends[0]) == 0) {
+        std::vector<u8> bytes(1 << 16);
+        alignas(cmsghdr) char ctl[CMSG_SPACE(64 * sizeof(int))];
+        iovec io{bytes.data(), bytes.size()};
+        msghdr m{};
+        m.msg_iov = &io;
+        m.msg_iovlen = 1;
+        m.msg_control = ctl;
+        m.msg_controllen = sizeof ctl;
+        if (recvmsg(ends[1], &m, MSG_CMSG_CLOEXEC | MSG_DONTWAIT) >= 0)
+            for (cmsghdr* c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
+                if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+                for (size_t i = 0; i < (c->cmsg_len - CMSG_LEN(0)) / sizeof(int); ++i) {
+                    int f;
+                    memcpy(&f, CMSG_DATA(c) + i * sizeof f, sizeof f);
+                    // Others are what the allocator notes about it.
+                    const off_t room = fd < 0 ? lseek(f, 0, SEEK_END) : -1;
+                    if (room >= off_t(size)) fd = f;
+                    else close(f);
+                }
+            }
+    }
+    close(ends[0]);
+    close(ends[1]);
+    return fd;
+}
+
 // How memory comes to be both the GPU's and the program's. No way works with every driver.
 enum Way : u32 {
     Exported,  // what Vulkan has for this
     Plain,     // the same, but the buffer is not told: Xclipse has only memory out of the processor's reach for one that is
     DmaBuf,    // exported as what Linux' drivers share among themselves
     Imported,  // the other way round: Linux' memory, given to the driver
+    Android,   // the same with Android's memory
     kWays
 };
-constexpr const char* kWayNames[] = {"exported", "plain", "dmabuf", "imported"};
+constexpr const char* kWayNames[] = {"exported", "plain", "dmabuf", "imported", "android"};
 
 int share_memory(const ArenaRequest& q, Way way, Arena& a, const char*& why) {
-    const auto handle = way >= DmaBuf ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    const auto handle = way == Android ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID : way >= DmaBuf ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
     a = {};
     a.size = q.size;
     a.cached = q.kind == Readback;
     int fd = -1;
+    AHardwareBuffer* theirs = nullptr;
     auto fail = [&](const char* reason) {
         why = reason;
+        if (theirs) AHardwareBuffer_release(theirs);
         if (a.map) munmap(a.map, q.size);
         if (a.buffer) vkDestroyBuffer(g_dev, a.buffer, nullptr);
         if (a.memory) vkFreeMemory(g_dev, a.memory, nullptr);  // and what is mapped of it
@@ -428,7 +478,8 @@ int share_memory(const ArenaRequest& q, Way way, Arena& a, const char*& why) {
         a = {};
         return -1;
     };
-    if (way >= DmaBuf && !g_dma_buf) return fail("no VK_EXT_external_memory_dma_buf");
+    if (way == Android ? !p_android : !p_fd) return fail("the driver has no such way");
+    if ((way == DmaBuf || way == Imported) && !g_dma_buf) return fail("no VK_EXT_external_memory_dma_buf");
     if (way == Imported && !p_fd_types) return fail("no vkGetMemoryFdPropertiesKHR");
 
     VkExternalMemoryBufferCreateInfo xb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, VkExternalMemoryHandleTypeFlags(handle)};
@@ -459,12 +510,25 @@ int share_memory(const ArenaRequest& q, Way way, Arena& a, const char*& why) {
         if (p_fd_types(g_dev, handle, fd, &fp)) return fail("the driver does not know Linux' memory");
         r.memoryTypeBits &= fp.memoryTypeBits;
     }
+    VkImportAndroidHardwareBufferInfoANDROID ai{VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID, nullptr, nullptr};
+    if (way == Android) {
+        a.cached = false;  // CacheRanges sees to it: Vulkan may not map this
+        fd = android_memory(std::max<u64>(r.size, q.size), theirs);
+        if (fd < 0) return fail("Android gives no memory");
+        VkAndroidHardwareBufferPropertiesANDROID ap{VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID};
+        if (p_android(g_dev, theirs, &ap)) return fail("the driver does not know Android's memory");
+        r.memoryTypeBits &= ap.memoryTypeBits;
+        ma.allocationSize = ap.allocationSize;
+        ai.buffer = theirs;
+        ma.pNext = &ai;
+    }
     // Cached memory is quicker to read back, when there is any for the buffer (Adreno has none).
     constexpr u32 kSeen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, kSame = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, kCached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     u32 t = ~0u;
     if (a.cached) t = find_memory(r.memoryTypeBits, kSeen | kCached);
     if (t == ~0u) t = find_memory(r.memoryTypeBits, kSeen | kSame, kCached);
     if (t == ~0u && way == Imported && !snooped) t = find_memory(r.memoryTypeBits, kSeen);
+    if (t == ~0u && way == Android) t = find_memory(r.memoryTypeBits, 0);
     if (t == ~0u) return fail("no memory that the processor sees");
     if (g_memory.memoryTypes[t].propertyFlags & kSame) a.cached = false;
     ma.memoryTypeIndex = t;
@@ -477,15 +541,19 @@ int share_memory(const ArenaRequest& q, Way way, Arena& a, const char*& why) {
     }
     if (vkBindBufferMemory(g_dev, a.buffer, a.memory, 0)) return fail("the memory does not fit the buffer");
     void* m = nullptr;
-    if (way != Imported) {
+    const bool given = way == Imported || way == Android;
+    if (!given) {
         VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr, a.memory, handle};
         if (p_fd(g_dev, &gi, &fd)) return fd = -1, fail("the memory has no file");
     }
     // Flushing is Vulkan's, and only for memory that it has mapped. Otherwise the file is mapped, as in the program.
-    if ((way != Imported || a.cached) && vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, &m)) return fail("the memory cannot be mapped");
+    if ((!given || a.cached) && vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, &m)) return fail("the memory cannot be mapped");
     void* other = mmap(nullptr, q.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (other == MAP_FAILED) return fail("the file cannot be mapped");
+    // The processor's cache is between the two: some drivers do not look into it although they say so.
+    a.sync_cache = way == Android || snooped;
     if (!m) {
+        if (theirs) AHardwareBuffer_release(theirs);  // Vulkan has its own hold on it
         a.map = static_cast<u8*>(other);
         return fd;
     }
@@ -520,8 +588,8 @@ int make_arena(const ArenaRequest& q) {
         if (fd < 0) log("[gpu] no memory of %llu bytes: %s", static_cast<unsigned long long>(q.size), why);
     } else {
         const char* wanted = getenv("POCKETNT_GPU_MEMORY");
-        static constexpr Way kXclipseOrder[kWays] = {Plain, Exported, DmaBuf, Imported};
-        static constexpr Way kDefaultOrder[kWays] = {Exported, Plain, DmaBuf, Imported};
+        static constexpr Way kXclipseOrder[kWays] = {Plain, Exported, DmaBuf, Imported, Android};
+        static constexpr Way kDefaultOrder[kWays] = {Exported, Plain, DmaBuf, Imported, Android};
         const Way* order = g_xclipse ? kXclipseOrder : kDefaultOrder;
         for (u32 i = 0; i < kWays && fd < 0; ++i) {
             const Way w = order[i];
@@ -539,9 +607,9 @@ int make_arena(const ArenaRequest& q) {
         close(fd);
         return -1;
     }
-    // On this Adreno 610 driver, the program's mapping and the GPU can see stale data
-    // in either direction even though Vulkan reports HOST_COHERENT.
-    a.sync_cache = way == Exported && g_props.vendorID == 0x5143 && g_props.deviceID == 0x06010001 && g_props.driverVersion == 0x8026705d;
+    // On an Adreno 610, the program's mapping and the GPU can see stale data in either direction even though Vulkan
+    // reports HOST_COHERENT: seen with the drivers 0x8026705d and 0x80267068 (#382), so no driver of it is trusted.
+    a.sync_cache |= way == Exported && g_props.vendorID == 0x5143 && g_props.deviceID >> 16 == 0x0601;
     g_arenas[n + 1] = a;  // number 0 is none
     g_arena_count = n + 1;
     return fd;
@@ -659,9 +727,9 @@ struct Buffer {
 };
 struct View {
     ViewCmd is{};
-    u32 prefix = 0;
+    dxbc::Texels in;
     VkImageView view = {};
-    VkBufferView texels = {};
+    std::vector<VkBufferView> texels;
     Place texels_at;
     VkFormat format = VK_FORMAT_UNDEFINED;
     u32 width = 0, height = 0, samples = 1, type = 0;
@@ -974,7 +1042,7 @@ Variant* variant(Shader& s, dxbc::Key& key) {
     if (s.failed) return nullptr;
     // What is bound where the shader reads no typed buffer does not make another variant.
     auto only_read = [&](const Variant& v) {
-        std::erase_if(key.prefix, [&](auto& p) {
+        std::erase_if(key.texels, [&](auto& p) {
             return std::none_of(v.info.slots.begin(), v.info.slots.end(), [&](auto& x) { return x.kind == dxbc::Kind::TypedBuffer && x.slot == p.first; });
         });
     };
@@ -995,13 +1063,13 @@ Variant* variant(Shader& s, dxbc::Key& key) {
         return nullptr;
     }
     only_read(*v);
-    v->key.prefix = key.prefix;
+    v->key.texels = key.texels;
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, spirv.size() * 4, spirv.data()};
     VK(vkCreateShaderModule(g_dev, &mi, nullptr, &v->module));
     std::sort(v->info.slots.begin(), v->info.slots.end(), [](auto& a, auto& b) { return a.binding < b.binding; });
     std::vector<VkDescriptorSetLayoutBinding> b;
     for (auto& x : v->info.slots) {
-        b.push_back({x.binding, descriptor_type(x.kind), 1, VkShaderStageFlags(kStageBits[int(s.stage)]), nullptr});
+        b.push_back({x.binding, descriptor_type(x.kind), x.count, VkShaderStageFlags(kStageBits[int(s.stage)]), nullptr});
         if (x.kind == dxbc::Kind::Constants) v->constants.push_back(x);
     }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, u32(b.size()), b.data()};
@@ -1374,7 +1442,7 @@ Pipeline& compute_pipeline(Variant* v) {
 // ---- a Direct3D device's state ----
 
 struct Stage {
-    std::map<u32, u32> prefix;
+    std::map<u32, dxbc::Texels> texels;
     u32 shader = 0;
     u32 constants[16] = {}, textures[128] = {}, samplers[16] = {};
     u32 constants_at[16] = {};         // where in its buffer each begins
@@ -1629,7 +1697,8 @@ void create_view(const ViewCmd& c) {
     // rounds a 32-byte offset down to 0 when minTexelBufferOffsetAlignment is 64.
     if (c.dimension == dxbc::Buffer && c.kind == ViewKind::Texture && f.bytes && !(c.flags & 1)) {
         u32 align = u32(g_props.limits.minTexelBufferOffsetAlignment);
-        v->prefix = c.first % (align / std::gcd(align, u32(f.bytes)));
+        v->in.prefix = c.first % (align / std::gcd(align, u32(f.bytes)));
+        v->in.parts = std::clamp<u32>(u32((u64(c.count) + v->in.prefix + (1u << g_view_bits) - 1) >> g_view_bits), 1, dxbc::kMostParts);
     }
     if (c.dimension != dxbc::Buffer) {
         auto im = g_images[c.resource];
@@ -1643,17 +1712,24 @@ void create_view(const ViewCmd& c) {
     g_views[c.id] = v;
 }
 
-VkBufferView texel_view(View& v) {
+const std::vector<VkBufferView>& texel_views(View& v) {
+    static const std::vector<VkBufferView> none;
     Buffer* b = use_buffer(v.is.resource, v.is.kind == ViewKind::Uav);
-    if (!b || !v.format) return {};
-    if (v.texels && v.texels_at.arena == b->at.arena && v.texels_at.offset == b->at.offset) return v.texels;
-    if (v.texels) later([x = v.texels] { vkDestroyBufferView(g_dev, x, nullptr); });
-    u32 bytes = format_of(v.is.format).bytes;
-    VkBufferViewCreateInfo i{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, nullptr, 0, g_arenas[b->at.arena].buffer, v.format,
-                              b->at.offset + u64(v.is.first - v.prefix) * bytes, (u64(std::max(1u, v.is.count)) + v.prefix) * bytes};
-    if (VkResult r = vkCreateBufferView(g_dev, &i, nullptr, &v.texels)) {
-        log("[gpu] a buffer view of format %u cannot be made (%d)", v.is.format, r);
-        v.texels = {};
+    if (!b || !v.format) return none;
+    if (!v.texels.empty() && v.texels_at.arena == b->at.arena && v.texels_at.offset == b->at.offset) return v.texels;
+    for (VkBufferView x : v.texels)
+        if (x) later([x] { vkDestroyBufferView(g_dev, x, nullptr); });
+    v.texels.assign(v.in.parts, VkBufferView{});
+    const u64 bytes = format_of(v.is.format).bytes, most = 1ull << g_view_bits;
+    u64 at = b->at.offset + u64(v.is.first - v.in.prefix) * bytes, left = u64(std::max(1u, v.is.count)) + v.in.prefix;
+    for (VkBufferView& x : v.texels) {
+        const u64 n = std::min(left, most);
+        VkBufferViewCreateInfo i{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, nullptr, 0, g_arenas[b->at.arena].buffer, v.format, at, n * bytes};
+        if (VkResult r = vkCreateBufferView(g_dev, &i, nullptr, &x)) {
+            log("[gpu] a buffer view of format %u cannot be made (%d)", v.is.format, r);
+            x = {};
+        }
+        at += n * bytes, left -= n;
     }
     v.texels_at = b->at;
     return v.texels;
@@ -1779,9 +1855,14 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
                     break;
                 case dxbc::Kind::TypedBuffer:
                 case dxbc::Kind::ImageBuffer:
-                    tv.push_back(view && view->is.dimension == dxbc::Buffer ? texel_view(*view) : VkBufferView{});
-                    if (!tv.back()) tv.back() = g_nothing[x.kind == dxbc::Kind::ImageBuffer].texels;
-                    d.pTexelBufferView = &tv.back();
+                    for (u32 i = 0; i < x.count; ++i) {
+                        const std::vector<VkBufferView>* views = view && view->is.dimension == dxbc::Buffer ? &texel_views(*view) : nullptr;
+                        tv.push_back(views && i < views->size() ? (*views)[i] : VkBufferView{});
+                        if (!tv.back()) tv.back() = g_nothing[x.kind == dxbc::Kind::ImageBuffer].texels;
+                        d.pTexelBufferView = &tv.back();
+                        d.dstArrayElement = i;
+                        if (i + 1 < x.count) w.push_back(d);
+                    }
                     break;
                 case dxbc::Kind::RawBuffer:
                 case dxbc::Kind::RwBuffer: {
@@ -1948,7 +2029,7 @@ bool prepare_pipeline() {
         g_vs[i] = nullptr;
         if (!sh[i]) continue;
         if (i == 3 && g_vs[1]) key[3].pass = g_vs[1]->info.outputs;
-        key[i].prefix = x.stage[i].prefix;
+        key[i].texels = x.stage[i].texels;
         k.stage[i] = g_vs[i] = variant(*sh[i], key[i]);
         if (!k.stage[i]) return false;
     }
@@ -2190,7 +2271,7 @@ bool before_dispatch() {
     Shader* sh = g_shaders.get(s.shader);
     if (!sh) return false;
     dxbc::Key key;
-    key.prefix = s.prefix;
+    key.texels = s.texels;
     Variant* v = variant(*sh, key);
     if (!v) return false;
     auto& p = compute_pipeline(v);
@@ -2566,7 +2647,7 @@ void run(const Command* c) {
             g_views[id] = nullptr;
             later([v] {
                 if (v->view) vkDestroyImageView(g_dev, v->view, nullptr);
-                if (v->texels) vkDestroyBufferView(g_dev, v->texels, nullptr);
+                for (VkBufferView x : v->texels) vkDestroyBufferView(g_dev, x, nullptr);
                 for (auto& [d, o] : v->other) vkDestroyImageView(g_dev, o, nullptr);
             });
         }
@@ -2733,12 +2814,12 @@ void run(const Command* c) {
         memcpy(s.textures + k.start, &k + 1, k.count * 4);
         for (u32 i = k.start; i < k.start + k.count; ++i) {
             View* v = g_views.get(s.textures[i]);
-            u32 prefix = v ? v->prefix : 0;
-            if (prefix) {
-                auto& old = s.prefix[i];
-                if (old != prefix) g_rec.pipeline_dirty = true;
-                old = prefix;
-            } else if (s.prefix.erase(i)) g_rec.pipeline_dirty = true;
+            const dxbc::Texels in = v ? v->in : dxbc::Texels{};
+            if (in != dxbc::Texels{}) {
+                auto& old = s.texels[i];
+                if (old != in) g_rec.pipeline_dirty = true;
+                old = in;
+            } else if (s.texels.erase(i)) g_rec.pipeline_dirty = true;
         }
         s.dirty = true;
         break;
@@ -3153,6 +3234,130 @@ bool draws_right() {
     return true;
 }
 
+static bool has_device_extension(VkPhysicalDevice physical, const char* name) {
+    u32 count = 0;
+    if (vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr) != VK_SUCCESS) return false;
+    std::vector<VkExtensionProperties> list(count);
+    if (vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, list.data()) != VK_SUCCESS) return false;
+    for (const auto& e : list)
+        if (!strcmp(e.extensionName, name)) return true;
+    return false;
+}
+
+static void copy_name(char* to, size_t cap, const char* from) {
+    if (!cap) return;
+    snprintf(to, cap, "%s", from ? from : "");
+}
+
+// What Windows programs ask about the phone's GPU. Only the instance and the physical device
+// are used: this runs before any device is made, and never creates resources on the GPU.
+static DeviceInfo query_device_info() {
+    DeviceInfo out;
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ic.pApplicationInfo = &app;
+    VkInstance instance = VK_NULL_HANDLE;
+    if (vkCreateInstance(&ic, nullptr, &instance) != VK_SUCCESS || !instance) return out;
+
+    u32 count = 0;
+    if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || !count) {
+        vkDestroyInstance(instance, nullptr);
+        return out;
+    }
+    std::vector<VkPhysicalDevice> devices(count);
+    if (vkEnumeratePhysicalDevices(instance, &count, devices.data()) != VK_SUCCESS || !count) {
+        vkDestroyInstance(instance, nullptr);
+        return out;
+    }
+    VkPhysicalDevice physical = devices[0];
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(physical, &props);
+
+    out.valid = 1;
+    copy_name(out.deviceName, sizeof out.deviceName, props.deviceName);
+    out.vendorId = props.vendorID;
+    out.deviceId = props.deviceID;
+    out.deviceType = props.deviceType;
+    out.apiVersion = props.apiVersion;
+    out.driverVersion = props.driverVersion;
+    out.maxImageDimension2D = props.limits.maxImageDimension2D;
+    out.maxComputeWorkGroupInvocations = props.limits.maxComputeWorkGroupInvocations;
+    out.maxVertexInputBindings = props.limits.maxVertexInputBindings;
+
+    VkPhysicalDeviceFeatures features{};
+    vkGetPhysicalDeviceFeatures(physical, &features);
+    const VkBool32 bits[] = {
+        features.geometryShader, features.tessellationShader, features.sampleRateShading,
+        features.dualSrcBlend, features.logicOp, features.multiDrawIndirect,
+        features.drawIndirectFirstInstance, features.depthClamp, features.depthBiasClamp,
+        features.fillModeNonSolid, features.samplerAnisotropy, features.textureCompressionETC2,
+        features.textureCompressionASTC_LDR, features.textureCompressionBC, features.occlusionQueryPrecise,
+        features.pipelineStatisticsQuery, features.vertexPipelineStoresAndAtomics, features.fragmentStoresAndAtomics,
+        features.shaderTessellationAndGeometryPointSize, features.shaderImageGatherExtended,
+        features.shaderStorageImageExtendedFormats, features.shaderStorageImageMultisample,
+        features.shaderUniformBufferArrayDynamicIndexing, features.shaderSampledImageArrayDynamicIndexing,
+        features.shaderStorageBufferArrayDynamicIndexing, features.shaderStorageImageArrayDynamicIndexing,
+        features.shaderClipDistance, features.shaderCullDistance, features.shaderFloat64,
+        features.shaderInt64, features.shaderInt16, features.shaderResourceResidency,
+    };
+    for (u32 i = 0; i < sizeof bits / sizeof bits[0]; ++i)
+        if (bits[i]) out.featureFlags |= 1u << i;
+
+    if (props.apiVersion >= VK_API_VERSION_1_1) {
+        const bool drivers = props.apiVersion >= VK_API_VERSION_1_2 || has_device_extension(physical, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME);
+        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &ids;
+        if (drivers) {
+            ids.pNext = &driver;
+            vkGetPhysicalDeviceProperties2(physical, &p2);
+            out.driverId = driver.driverID;
+            copy_name(out.driverName, sizeof out.driverName, driver.driverName);
+            copy_name(out.driverInfo, sizeof out.driverInfo, driver.driverInfo);
+        } else {
+            vkGetPhysicalDeviceProperties2(physical, &p2);
+        }
+        memcpy(out.deviceUuid, ids.deviceUUID, 16);
+        memcpy(out.driverUuid, ids.driverUUID, 16);
+
+        const bool budget = has_device_extension(physical, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT mb{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 mp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+        if (budget) mp.pNext = &mb;
+        vkGetPhysicalDeviceMemoryProperties2(physical, &mp);
+        const VkPhysicalDeviceMemoryProperties& mem = mp.memoryProperties;
+        out.heapCount = std::min<u32>(mem.memoryHeapCount, DeviceInfo::kMaxHeaps);
+        for (u32 i = 0; i < out.heapCount; ++i) {
+            auto& heap = out.heaps[i];
+            heap.size = mem.memoryHeaps[i].size;
+            heap.flags = mem.memoryHeaps[i].flags;
+            for (u32 t = 0; t < mem.memoryTypeCount; ++t)
+                if (mem.memoryTypes[t].heapIndex == i && (mem.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+                    heap.flags |= DeviceInfo::kHeapHostVisible;
+            if (budget) {
+                heap.budget = mb.heapBudget[i];
+                heap.usage = mb.heapUsage[i];
+            }
+        }
+        out.hasMemoryBudget = budget ? 1 : 0;
+    } else {
+        VkPhysicalDeviceMemoryProperties mem{};
+        vkGetPhysicalDeviceMemoryProperties(physical, &mem);
+        out.heapCount = std::min<u32>(mem.memoryHeapCount, DeviceInfo::kMaxHeaps);
+        for (u32 i = 0; i < out.heapCount; ++i) {
+            out.heaps[i].size = mem.memoryHeaps[i].size;
+            out.heaps[i].flags = mem.memoryHeaps[i].flags;
+            for (u32 t = 0; t < mem.memoryTypeCount; ++t)
+                if (mem.memoryTypes[t].heapIndex == i && (mem.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+                    out.heaps[i].flags |= DeviceInfo::kHeapHostVisible;
+        }
+    }
+    vkDestroyInstance(instance, nullptr);
+    return out;
+}
+
 // Fills a picture with a colour and reads it back through memory that another process could share: this takes the
 // device, a queue, rendering, and the export of memory, all of which every program needs. Then draws as programs do.
 [[noreturn]] void probe() {
@@ -3306,6 +3511,18 @@ int main(int argc, char** argv) {
     if (argc > 1 && !strcmp(argv[1], "--probe")) {
         g_probe = true;
         probe();
+    }
+    if (argc > 1 && !strcmp(argv[1], "--info")) {
+        DeviceInfo info = query_device_info();
+        const u8* p = reinterpret_cast<const u8*>(&info);
+        size_t left = sizeof info;
+        while (left) {
+            ssize_t n = write(1, p, left);
+            if (n <= 0) break;
+            p += n;
+            left -= static_cast<size_t>(n);
+        }
+        _exit(0);
     }
     signal(SIGPIPE, SIG_IGN);
     void* m = mmap(nullptr, kHeader + kRingSize, PROT_READ | PROT_WRITE, MAP_SHARED, kRingFd, 0);

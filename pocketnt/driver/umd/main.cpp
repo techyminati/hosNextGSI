@@ -26,6 +26,10 @@ FormatInfo format_info(u32 f) {
     if (f >= 94 && f <= 99) return {16, 4};
     return {u8(f == 85 || f == 86 || f == 115 ? 2 : 4), 1};
 }
+// NV12, P010 and P016, the pictures of videos: the brightness of each pixel, then the colours of every four. Here they are two
+// images, which shaders see as two anyway.
+bool planar(u32 f) { return f >= 103 && f <= 105; }
+u32 plane_format(u32 f, u32 plane) { return f == 103 ? (plane ? 49 : 61) : plane ? 35 : 56; }  // R8, R8G8, R16, R16G16
 u32 max_u(u32 a, u32 b) { return a > b ? a : b; }
 u32 min_u(u32 a, u32 b) { return a < b ? a : b; }
 
@@ -47,33 +51,45 @@ struct Resource {
     u32 mapped;       // which part of a dynamic texture
     Surface* surface;
     UINT opened;      // the kernel's handle, of a texture that another device has made
+    u32 colors;       // of a planar texture: the image of its second plane
+    u8 planes, plane;  // 2 and which one: for what is done to one after the other (plane_of)
+
+    Resource plane_of(u32 n) const {
+        Resource p = *this;
+        p.format = plane_format(format, n), p.planes = 2, p.plane = u8(n), p.id = n ? colors : id;
+        return p;
+    }
 
     struct Part { u32 offset, w, h, d, row, slice; };
     Part part(u32 mip) const {
-        auto f = format_info(format);
+        auto f = format_info(planar(format) ? plane_format(format, 0) : format);
         Part p{0, max_u(1, width >> mip), max_u(1, height >> mip), max_u(1, depth >> mip), 0, 0};
+        if (plane) p.w = (p.w + 1) / 2, p.h = (p.h + 1) / 2;
         p.row = (p.w + f.block - 1) / f.block * f.bytes;
         p.slice = (p.h + f.block - 1) / f.block * p.row;
         return p;
+    }
+    // What a level takes in memory.
+    u32 level_size(u32 mip) const {
+        Part p = part(mip);
+        if (!planes && !planar(format)) return (p.slice * p.d + 63) & ~63u;
+        const u32 rows = max_u(1, height >> mip);
+        return (p.row * (rows + (rows + 1) / 2) + 63) & ~63u;
     }
     // Subresource s of a texture that lies in memory: all levels of one layer, then the next.
     Part linear(u32 s) const {
         u32 mip = s % mips, layer = s / mips, at = 0, all = 0;
         for (u32 m = 0; m < mips; ++m) {
-            Part p = part(m);
             if (m == mip) at = all;
-            all += (p.slice * p.d + 63) & ~63u;
+            all += level_size(m);
         }
         Part p = part(mip);
-        p.offset = at + layer * all;
+        p.offset = at + layer * all + (plane ? max_u(1, height >> mip) * p.row : 0);
         return p;
     }
     u32 linear_size() const {
         u32 all = 0;
-        for (u32 m = 0; m < mips; ++m) {
-            Part p = part(m);
-            all += (p.slice * p.d + 63) & ~63u;
-        }
+        for (u32 m = 0; m < mips; ++m) all += level_size(m);
         return all * layers;
     }
 };
@@ -180,6 +196,12 @@ Slice take_texels(Client& c, u32 size, u32 bytes, u32& skip) {
 }
 
 void upload(Use& u, const Resource& r, u32 sub, const Box* box, const void* data, u32 row, u32 slice) {
+    if (planar(r.format)) {
+        const Box all{0, 0, 0, INT(max_u(1, r.width >> sub % r.mips)), INT(max_u(1, r.height >> sub % r.mips)), 1}, &b = box ? *box : all;
+        const Box half{b.left / 2, b.top / 2, b.front, (b.right + 1) / 2, (b.bottom + 1) / 2, b.back};
+        upload(u, r.plane_of(0), sub, &b, data, row, slice);
+        return upload(u, r.plane_of(1), sub, &half, static_cast<const u8*>(data) + u64(row) * u32(b.bottom - b.top), row, slice);
+    }
     auto f = format_info(r.format);
     auto p = r.part(sub % r.mips);
     Box b = box ? *box : Box{0, 0, 0, INT(p.w), INT(p.h), INT(p.d)};
@@ -308,18 +330,24 @@ void create_resource_in(Use& u, const CreateResourceArgs* a, Handle to) {
         if (a->data)
             for (u32 s = 0; s < r.mips * r.layers; ++s) {
                 auto p = r.linear(s);
-                copy_rows(u.c.at(r.memory) + p.offset, p.row, p.slice, static_cast<const u8*>(a->data[s].memory), a->data[s].row, a->data[s].slice, p.row, p.slice / p.row, p.d);
+                const u32 rows = p.slice / p.row + (planar(r.format) ? (p.h + 1) / 2 : 0);
+                copy_rows(u.c.at(r.memory) + p.offset, p.row, p.slice, static_cast<const u8*>(a->data[s].memory), a->data[s].row, a->data[s].slice, p.row, rows, p.d);
             }
         return;
     }
+    const bool two = planar(r.format);
     r.id = u.c.new_id(Images);
-    auto& k = u.add<ImageCmd>(Op::CreateImage);
-    k.id = r.id, k.format = r.format;
-    k.dimension = r.dimension == kTexture1D ? 1 : r.dimension == kTexture3D ? 3 : 2;
-    k.width = r.width, k.height = r.height, k.depth = r.depth, k.mips = r.mips, k.layers = r.layers, k.samples = r.samples;
-    k.bind = r.bind | (a->misc & 1 ? 0x28 : 0);
-    k.misc = r.dimension == kCube ? 4 : 0;
-    u.c.push();
+    if (two) r.colors = u.c.new_id(Images);
+    for (u32 n = 0; n < (two ? 2 : 1); ++n) {
+        auto& k = u.add<ImageCmd>(Op::CreateImage);
+        k.id = n ? r.colors : r.id, k.format = two ? plane_format(r.format, n) : r.format;
+        k.dimension = r.dimension == kTexture1D ? 1 : r.dimension == kTexture3D ? 3 : 2;
+        k.width = n ? (r.width + 1) / 2 : r.width, k.height = n ? (r.height + 1) / 2 : r.height;
+        k.depth = r.depth, k.mips = r.mips, k.layers = r.layers, k.samples = r.samples;
+        k.bind = r.bind | (a->misc & 1 ? 0x28 : 0);
+        k.misc = r.dimension == kCube ? 4 : 0;
+        u.c.push();
+    }
     if (a->data && r.samples == 1)
         for (u32 s = 0; s < r.mips * r.layers; ++s) upload(u, r, s, nullptr, a->data[s].memory, a->data[s].row, a->data[s].slice);
 }
@@ -330,7 +358,7 @@ void WINAPI create_resource(Handle h, const CreateResourceArgs* a, Handle to, Ha
     }
     auto& r = *static_cast<Resource*>(to.p);
     // What is shared (2, or one of the later kinds) or shown has to be known to the kernel.
-    if ((a->misc & 2) && !r.buffer && r.id) make_surface(dev(h), r, runtime.p);
+    if ((a->misc & 2) && !r.buffer && r.id && !r.colors) make_surface(dev(h), r, runtime.p);
 }
 
 struct OpenedAllocation { UINT handle; const SharedTexture* data; UINT size; };  // D3DDDI_OPENALLOCATIONINFO, and how its successor begins
@@ -373,6 +401,7 @@ void WINAPI destroy_resource(Handle h, Handle o) {
         } else if (r.id) {
             u.object(r.buffer ? Op::DestroyBuffer : Op::DestroyImage, r.id);
             u.c.free_id(r.buffer ? Buffers : Images, r.id);
+            if (r.colors) u.object(Op::DestroyImage, r.colors), u.c.free_id(Images, r.colors);
         }
         u.c.give(r.memory);
         if (r.surface) {
@@ -422,12 +451,20 @@ void WINAPI map(Handle h, Handle o, UINT sub, UINT type, UINT flags, Mapped* m) 
     }
     auto q = r.linear(sub);
     r.mapped = sub;
-    *m = {p + q.offset, q.row, q.slice};
+    *m = {p + q.offset, q.row, planar(r.format) ? q.slice + (q.h + 1) / 2 * q.row : q.slice};
 }
 void WINAPI unmap(Handle h, Handle o, UINT sub) {
     auto& r = *static_cast<Resource*>(o.p);
     if (r.buffer || r.staging) return;
     Use u(h);  // a dynamic texture
+    if (planar(r.format)) {
+        for (u32 n = 0; n < 2; ++n) {
+            Resource one = r.plane_of(n);
+            auto p = one.linear(sub);
+            transfer(u, Op::ImageUpload, one, sub, 0, 0, 0, p.w, p.h, p.d, r.memory.place(p.offset), p.row, p.slice);
+        }
+        return;
+    }
     auto p = r.linear(sub);
     transfer(u, Op::ImageUpload, r, sub, 0, 0, 0, p.w, p.h, p.d, r.memory.place(p.offset), p.row, p.slice);
 }
@@ -478,6 +515,15 @@ void copy_part(Use& u, Resource& to, u32 to_sub, u32 x, u32 y, u32 z, Resource& 
         u32 a = box ? u32(box->left) : 0, b = box ? u32(box->right) : from.bytes;
         b = min_u(b, from.bytes);
         if (b > a && x < to.bytes) copy_buffer(u, to, x, &from, a, {}, min_u(b - a, to.bytes - x));
+        return;
+    }
+    if (planar(from.format) && planar(to.format)) {
+        for (u32 n = 0; n < 2; ++n) {
+            Resource t = to.plane_of(n), f = from.plane_of(n);
+            const Box part = box ? (n ? Box{box->left / 2, box->top / 2, 0, (box->right + 1) / 2, (box->bottom + 1) / 2, 1} : *box) : Box{};
+            copy_part(u, t, to_sub, n ? x / 2 : x, n ? y / 2 : y, z, f, from_sub, box ? &part : nullptr);
+            to.busy = t.busy, from.busy = f.busy;
+        }
         return;
     }
     auto p = from.part(from_sub % from.mips);
@@ -553,6 +599,7 @@ void WINAPI create_view(Use& u, ViewKind kind, const ViewArgs* a, const UINT* v,
     o.id = u.c.new_id(Views);
     ViewCmd k{};
     k.id = o.id, k.resource = r.id, k.kind = kind, k.format = a->format, k.mips = 1;
+    if (r.colors && format_info(a->format).bytes > format_info(plane_format(r.format, 0)).bytes) k.resource = r.colors;
     enum { DBuffer = 1, D1, D2, D2MS, D3, DCube, D1A, D2A, D2MSA, DCubeA };
     bool ms = r.samples > 1;
     switch (a->dimension) {

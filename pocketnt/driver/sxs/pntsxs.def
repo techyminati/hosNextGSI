@@ -1,0 +1,24 @@
+; pntsxs1.dll is Windows' own sxs.dll by another name (kernel/src/fs.cpp).
+LIBRARY pntsxs.dll
+EXPORTS
+    SxsFindClrClassInformation = pntsxs1.SxsFindClrClassInformation @1
+    SxsFindClrSurrogateInformation = pntsxs1.SxsFindClrSurrogateInformation @2
+    SxsLookupClrGuid = pntsxs1.SxsLookupClrGuid @3
+    SxsRunDllInstallAssembly = pntsxs1.SxsRunDllInstallAssembly @4
+    SxsRunDllInstallAssemblyW = pntsxs1.SxsRunDllInstallAssemblyW @5
+    SxspGenerateManifestPathOnAssemblyIdentity = pntsxs1.SxspGenerateManifestPathOnAssemblyIdentity @6
+    CreateAssemblyCache = PntCreateAssemblyCache @7
+    CreateAssemblyNameObject = pntsxs1.CreateAssemblyNameObject @8
+    SxsBeginAssemblyInstall = pntsxs1.SxsBeginAssemblyInstall @9
+    SxsEndAssemblyInstall = pntsxs1.SxsEndAssemblyInstall @10
+    SxsGenerateActivationContext = pntsxs1.SxsGenerateActivationContext @11
+    SxsInstallW = pntsxs1.SxsInstallW @12
+    SxsOleAut32MapConfiguredClsidToReferenceClsid = pntsxs1.SxsOleAut32MapConfiguredClsidToReferenceClsid @13
+    SxsOleAut32MapIIDOrCLSIDToTypeLibrary = pntsxs1.SxsOleAut32MapIIDOrCLSIDToTypeLibrary @14
+    SxsOleAut32MapIIDToProxyStubCLSID = pntsxs1.SxsOleAut32MapIIDToProxyStubCLSID @15
+    SxsOleAut32MapIIDToTLBPath = pntsxs1.SxsOleAut32MapIIDToTLBPath @16
+    SxsOleAut32MapReferenceClsidToConfiguredClsid = pntsxs1.SxsOleAut32MapReferenceClsidToConfiguredClsid @17
+    SxsOleAut32RedirectTypeLibrary = pntsxs1.SxsOleAut32RedirectTypeLibrary @18
+    SxsProbeAssemblyInstallation = pntsxs1.SxsProbeAssemblyInstallation @19
+    SxsQueryManifestInformation = pntsxs1.SxsQueryManifestInformation @20
+    SxsUninstallW = pntsxs1.SxsUninstallW @21

@@ -139,4 +139,34 @@ struct QueryResult {
     volatile u64 value[11];
 };
 
+// What the Vulkan backend says of the phone's GPU, for Windows programs that ask which
+// graphics hardware is there (DXGI, D3DKMT, SMBIOS consumers). `pntgpu --info` sends this
+// over its output socket; it holds no pointers and is shared between Android and the kernel.
+struct DeviceInfo {
+    static constexpr u32 kMagic = 0x494E4650;  // "PNFI"
+    static constexpr u32 kVersion = 1;
+    static constexpr u32 kMaxHeaps = 8;
+    static constexpr u32 kHeapDeviceLocal = 1;  // VkMemoryHeap::flags
+    static constexpr u32 kHeapMultiInstance = 2;
+    static constexpr u32 kHeapHostVisible = 0x100;  // set here: some memory type in the heap is host visible
+
+    u32 magic = kMagic;
+    u32 version = kVersion;
+    u32 valid = 0;  // 1: the fields below came from a Vulkan physical device
+    char deviceName[128] = {};
+    u32 vendorId = 0, deviceId = 0, deviceType = 0;
+    u32 apiVersion = 0, driverVersion = 0;
+    u32 driverId = 0;
+    char driverName[64] = {}, driverInfo[64] = {};
+    u8 deviceUuid[16] = {}, driverUuid[16] = {};
+    u32 maxImageDimension2D = 0, maxComputeWorkGroupInvocations = 0, maxVertexInputBindings = 0;
+    u32 featureFlags = 0;  // Vulkan features, in the order of the bits set by --info
+    u32 heapCount = 0, hasMemoryBudget = 0;
+    struct Heap {
+        u64 size = 0, budget = 0, usage = 0;
+        u32 flags = 0;
+        u32 reserved = 0;
+    } heaps[kMaxHeaps] = {};
+};
+
 }  // namespace gpu
