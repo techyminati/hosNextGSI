@@ -42,13 +42,17 @@ ended() {
     esac
 
     # Three restarts in ten minutes, then winGSI Recovery: its "Start Windows" tries again.
+    # Windows 10 Mobile starts again whenever a process has ended that it cannot do without, as a
+    # phone does, and as it installs its apps this may happen several times: eight, and no wait.
+    most=3
+    [ "$bye" != again ] || most=8
     now=$(cut -d. -f1 /proc/uptime)
     recent=
     n=1
     for t in $(cat $RUN/restarts 2>/dev/null); do
         [ $((now - t)) -lt 600 ] && recent="$recent $t" && n=$((n + 1))
     done
-    if [ $n -gt 3 ]; then
+    if [ $n -gt $most ]; then
         say "keeps ending: giving up, logs are in /data/wingsi/tmp"
         rm -f $RUN/restarts
         setprop wingsi.recovery.show 1
@@ -57,7 +61,7 @@ ended() {
         return
     fi
     echo $recent $now >$RUN/restarts
-    sleep $((n * n * 3))
+    [ $most = 8 ] || sleep $((n * n * 3))
     [ -z "$(getprop sys.powerctl)" ] || return
     start wingsi-kernel
     # If the first start never got its minute, this one may.
