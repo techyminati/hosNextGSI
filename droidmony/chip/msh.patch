@@ -1,0 +1,159 @@
+--- a/security_huks/services/huks_standard/huks_engine/main/core/src/hks_keyblob.c
++++ b/security_huks/services/huks_standard/huks_engine/main/core/src/hks_keyblob.c
+@@ -686,45 +686,12 @@
+  * while in real scenario,it will generate random only in memory(in TEE)
+  * at every start after enable HKS_SUPPORT_GET_AT_KEY
+  */
+-#ifndef HKS_SUPPORT_GET_AT_KEY
+-#define HKS_DEFAULT_USER_AT_MAC_KEY "huks_default_user_auth_token_mac"
+-#define HKS_DEFAULT_USER_AT_CIPHER_KEY "huks_default_user_auth_cipherkey"
+-#define HKS_DEFAULT_USER_AT_KEY_LEN 32
++int32_t msh_token_key(struct HksAuthTokenKey *key);
+ static int32_t GenerateAuthTokenKey(void)
+ {
+-    (void)memcpy_s(g_cachedAuthTokenKey.macKey, HKS_KEY_BLOB_AT_KEY_BYTES,
+-        HKS_DEFAULT_USER_AT_MAC_KEY, HKS_DEFAULT_USER_AT_KEY_LEN);
+-    (void)memcpy_s(g_cachedAuthTokenKey.cipherKey, HKS_KEY_BLOB_AT_KEY_BYTES,
+-        HKS_DEFAULT_USER_AT_CIPHER_KEY, HKS_DEFAULT_USER_AT_KEY_LEN);
+-    HKS_LOG_I("generate At key success!");
+-    return HKS_SUCCESS;
++    return msh_token_key(&g_cachedAuthTokenKey);
+ }
+ 
+-#else
+-static int32_t GenerateAuthTokenKey(void)
+-{
+-    struct HksKeySpec macSpec = { HKS_ALG_HMAC, HKS_KEY_BLOB_AT_KEY_SIZE, NULL };
+-    struct HksBlob macKey = { 0, NULL };
+-    int32_t ret = HksCryptoHalGenerateKey(&macSpec, &macKey);
+-    HKS_IF_NOT_SUCC_LOGE_RETURN(ret, ret, "generate hmac key failed!")
+-
+-    struct HksKeySpec cipherSpec = { HKS_ALG_AES, HKS_KEY_BLOB_AT_KEY_SIZE, NULL };
+-    struct HksBlob cipherKey = { 0, NULL };
+-    ret = HksCryptoHalGenerateKey(&cipherSpec, &cipherKey);
+-    if (ret != HKS_SUCCESS) {
+-        HKS_LOG_E("generate cipher key failed!");
+-        HKS_MEMSET_FREE_BLOB(macKey);
+-        return ret;
+-    }
+-
+-    (void)memcpy_s(g_cachedAuthTokenKey.macKey, HKS_KEY_BLOB_AT_KEY_BYTES, macKey.data, macKey.size);
+-    (void)memcpy_s(g_cachedAuthTokenKey.cipherKey, HKS_KEY_BLOB_AT_KEY_BYTES, cipherKey.data, cipherKey.size);
+-    HKS_MEMSET_FREE_BLOB(macKey);
+-    HKS_MEMSET_FREE_BLOB(cipherKey);
+-    return ret;
+-}
+-
+-#endif /* HKS_SUPPORT_GET_AT_KEY */
+ 
+ int32_t HksCoreInitAuthTokenKey(void)
+ {
+--- a/security_huks/services/huks_standard/huks_engine/main/device_cert_manager/src/dcm_attest.c
++++ b/security_huks/services/huks_standard/huks_engine/main/device_cert_manager/src/dcm_attest.c
+@@ -25,7 +25,6 @@
+ #include <stddef.h>
+ #include <sys/time.h>
+ 
+-#include "dcm_certs_and_key.h"
+ #include "hks_common_check.h"
+ #include "hks_crypto_adapter.h"
+ #include "hks_crypto_hal.h"
+@@ -311,8 +310,9 @@
+ };
+ 
+ static const uint8_t g_attestExtTmpl[] = {
+-    0x30, 0x2c, 0x30, 0x0b, 0x06, 0x03, 0x55, 0x1d, 0x0f, 0x04, 0x04, 0x03, 0x02, 0x07,
+-    0x80, 0x30, 0x08, 0x06, 0x03, 0x55, 0x1d, 0x1f, 0x04, 0x01, 0x00, 0x30, 0x13, 0x06, 0x0a, 0x2b,
++    // msh: the empty CRL extension of the original is no valid DER and strict readers refuse the certificate; "not a CA" stands in its place
++    0x30, 0x2d, 0x30, 0x0b, 0x06, 0x03, 0x55, 0x1d, 0x0f, 0x04, 0x04, 0x03, 0x02, 0x07,
++    0x80, 0x30, 0x09, 0x06, 0x03, 0x55, 0x1d, 0x13, 0x04, 0x02, 0x30, 0x00, 0x30, 0x13, 0x06, 0x0a, 0x2b,
+     0x06, 0x01, 0x04, 0x01, 0xd6, 0x79, 0x02, 0x01, 0x11, 0x04, 0x05, 0x30, 0x03, 0x01, 0x01, 0xff
+ };
+ 
+@@ -1380,46 +1380,10 @@
+     return HKS_SUCCESS;
+ }
+ 
+-static int32_t ReadCertOrKey(const uint8_t *inData, uint32_t size, struct HksBlob *out)
+-{
+-    uint8_t *data = HksMalloc(size);
+-    HKS_IF_NULL_LOGE_RETURN(data, HKS_ERROR_MALLOC_FAIL, "malloc data fail\n")
+-
+-    if (memcpy_s(data, size, inData, size) != EOK) {
+-        HKS_LOG_E("copy data failed!");
+-        free(data);
+-        return HKS_ERROR_INSUFFICIENT_MEMORY;
+-    }
+-    out->size = size;
+-    out->data = data;
+-    return HKS_SUCCESS;
+-}
+-
++int32_t msh_cert(enum HksCertType type, struct HksBlob *out);
+ static int32_t GetCertOrKey(enum HksCertType type, struct HksBlob *out)
+ {
+-    switch (type) {
+-        case HKS_DEVICE_KEY:
+-            return ReadCertOrKey(g_deviceKey, sizeof(g_deviceKey), out);
+-        case HKS_DEVICE_CERT:
+-            return ReadCertOrKey(g_deviceCert, sizeof(g_deviceCert), out);
+-        case HKS_CA_CERT:
+-            return ReadCertOrKey(g_caCert, sizeof(g_caCert), out);
+-        case HKS_ROOT_CERT:
+-            return ReadCertOrKey(g_rootCert, sizeof(g_rootCert), out);
+-        case HKS_ANON_CA_KEY:
+-            return ReadCertOrKey(g_anonCaKey, sizeof(g_anonCaKey), out);
+-        case HKS_ANON_CA_CERT:
+-            return ReadCertOrKey(g_anonCaCert, sizeof(g_anonCaCert), out);
+-        case HKS_ANON_ROOT_CERT:
+-            return ReadCertOrKey(g_anonRootCert, sizeof(g_anonRootCert), out);
+-        case HKS_ANON_CA_DEV_KEY:
+-            return ReadCertOrKey(g_anonCaDevKey, sizeof(g_anonCaDevKey), out);
+-        case HKS_ANON_CA_DEV_CERT:
+-            return ReadCertOrKey(g_anonCaDevCert, sizeof(g_anonCaDevCert), out);
+-        default:
+-            break;
+-    }
+-    return HKS_ERROR_NOT_SUPPORTED;
++    return msh_cert(type, out);
+ }
+ 
+ static int32_t GetCertAndKey(struct HksAttestSpec *attestSpec)
+--- a/drivers_peripheral/pin_auth/hdi_service/service/src/pin_auth_interface_service.cpp
++++ b/drivers_peripheral/pin_auth/hdi_service/service/src/pin_auth_interface_service.cpp
+@@ -35,6 +35,13 @@
+ extern "C" IPinAuthInterface *PinAuthInterfaceImplGetInstance(void)
+ {
+     auto pinAuthInterfaceService = new (std::nothrow) PinAuthInterfaceService();
++    // the firmware's driver leaves this to the library
++    static OHOS::UserIam::PinAuth::PinAuth pin;
++    static int32_t ready = pin.Init();
++    if (ready != 0) {
++        IAM_LOGE("init failed %{public}d", ready);
++        return nullptr;
++    }
+     if (pinAuthInterfaceService == nullptr) {
+         IAM_LOGE("pinAuthInterfaceService is nullptr");
+         return nullptr;
+--- a/drivers_peripheral/pin_auth/hdi_service/service/src/all_in_one_impl.cpp
++++ b/drivers_peripheral/pin_auth/hdi_service/service/src/all_in_one_impl.cpp
+@@ -288,15 +288,16 @@
+         IAM_LOGE("pinHdi_ is nullptr");
+         return pinHdi_->PinResultToCoAuthResult(RESULT_GENERAL_ERROR);
+     }
+-    if (pinData.size() != CONST_PIN_DATA_LEN) {
+-        LOG_ERROR("bad pinData len!");
++    // msh: when the user unlocks the device, the firmware's client appends the plain SHA-256 of the PIN; it is not needed here and goes nowhere
++    if (pinData.size() != CONST_PIN_DATA_LEN && pinData.size() != CONST_PIN_DATA_LEN + 32) {
++        IAM_LOGE("bad pinData len %{public}zu", pinData.size());
+         return pinHdi_->PinResultToCoAuthResult(RESULT_BAD_PARAM);
+     }
+ 
+     pinAuthParam.scheduleId = scheduleId;
+     pinAuthParam.templateId = templateId;
+     pinAuthParam.pinLength = pinLength;
+-    if (memcpy_s(&(pinAuthParam.pinData[0]), CONST_PIN_DATA_LEN, pinData.data(), pinData.size()) != EOK) {
++    if (memcpy_s(&(pinAuthParam.pinData[0]), CONST_PIN_DATA_LEN, pinData.data(), CONST_PIN_DATA_LEN) != EOK) {
+         LOG_ERROR("mem copy pinData to pinAuthParam fail!");
+         return pinHdi_->PinResultToCoAuthResult(RESULT_BAD_COPY);
+     }
