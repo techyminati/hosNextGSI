@@ -53,7 +53,16 @@ void Input::add(const std::string& name) {
               d.x.maximum > d.x.minimum && d.y.maximum > d.y.minimum;
     d.slots = d.touch && bit(abs, ABS_MT_SLOT);
     d.mouse = bit(rel, REL_X) && bit(rel, REL_Y) && bit(keys, BTN_LEFT);
+    // The phone's own buttons have no letters.
+    d.keyboard = bit(keys, KEY_A) && bit(keys, KEY_Z) && bit(keys, KEY_ENTER);
     mDevices.push_back(std::move(d));
+    tellDevices();
+}
+
+void Input::tellDevices() const {
+    bool keyboard = false, mouse = false;
+    for (const Device& d : mDevices) keyboard |= d.keyboard, mouse |= d.mouse;
+    mEvents.devices(keyboard, mouse);
 }
 
 // What it held is let go of.
@@ -64,6 +73,7 @@ void Input::remove(size_t index) {
     for (int code : d.held) mEvents.key(code, false);
     if (d.buttons) mEvents.mouse(0, 0, 0, 0, 0);
     if (d.touch) mEvents.fingersLost();
+    tellDevices();
 }
 
 void Input::poll(std::vector<pollfd>* fds) const {
@@ -107,7 +117,7 @@ void Input::event(Device& d, const input_event& e) {
             if (!d.slots) d.fingers[0].down = e.value != 0, d.fingers[0].changed = true;
         } else if (e.code < BTN_MISC || e.code >= KEY_OK) {
             if (e.value) {
-                // 2 is a key that repeats: Windows is told again, as by a keyboard.
+                // 2 is a key that repeats: HarmonyOS is told again, as by a keyboard.
                 if (e.value == 1) d.held.push_back(e.code);
             } else {
                 std::erase(d.held, int(e.code));
@@ -158,6 +168,7 @@ void Input::report(Device& d) {
         mEvents.finger(i, f.down, float(f.x - d.x.minimum) / float(d.x.maximum - d.x.minimum + 1),
                        float(f.y - d.y.minimum) / float(d.y.maximum - d.y.minimum + 1));
     }
+    if (d.touch) mEvents.fingersDone();
     if (d.moved) {
         mEvents.mouse(d.dx, d.dy, d.buttons, d.wheel, d.sideways);
         d.dx = d.dy = d.wheel = d.sideways = 0;

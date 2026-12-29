@@ -19,6 +19,10 @@ struct InputEvents {
     std::function<void(int code, bool down)> key;
     // A mouse: how far it went, its buttons (1 left, 2 right, 4 middle) and its wheels' notches.
     std::function<void(int dx, int dy, int buttons, int wheel, int sideways)> mouse;
+    // All fingers that changed at once have been told.
+    std::function<void()> fingersDone;
+    // Whether a keyboard and a mouse are plugged in now.
+    std::function<void(bool keyboard, bool mouse)> devices;
 };
 
 class Input {
@@ -39,7 +43,7 @@ private:
     struct Device {
         int fd = -1;
         std::string name;
-        bool touch = false, slots = false, mouse = false;
+        bool touch = false, slots = false, mouse = false, keyboard = false;
         input_absinfo x{}, y{};
         int slot = 0;
         Finger fingers[kSlots];
@@ -51,6 +55,7 @@ private:
     void remove(size_t index);
     void event(Device& d, const input_event& e);
     void report(Device& d);
+    void tellDevices() const;
 
     const InputEvents mEvents;
     std::vector<Device> mDevices;
