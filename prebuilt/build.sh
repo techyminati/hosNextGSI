@@ -15,6 +15,7 @@ strip=$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip)
 for f in pocketnt pntgpu pntvk pntsound pntsetup; do
     "$strip" -o "$here/$f" "$src/build/android/$f"
 done
-for f in pntshell.exe pntd3d.dll pntd3d64.dll pntd3d32.dll pntaudio.dll pntaudio64.dll pntaudio32.dll; do
+for f in pntshell.exe pntd3d.dll pntd3d64.dll pntd3d32.dll pntaudio.dll pntaudio64.dll pntaudio32.dll \
+    pntsxs.dll pntsxs64.dll pntsxs32.dll; do
     cp "$src/build/guest/$f" "$here/guest/$f"
 done
