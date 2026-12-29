@@ -18,7 +18,7 @@ HFONT symbols(int size);
 // The words come from Windows' own files, in the language the image has.
 enum class Word {
     Start, SearchHint, Run, FileExplorer, TaskManager, ShowDesktop, Notifications, NoNotifications, Pinned, Apps,
-    Pin, Unpin, NoMatch, ShutDown, Restart, Power, TaskView, AppMenu, Count
+    Pin, Unpin, NoMatch, ShutDown, Restart, Power, TaskView, ToDesktop, AppMenu, Count
 };
 const wchar_t *word(Word w);
 

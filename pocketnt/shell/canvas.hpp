@@ -32,6 +32,11 @@ public:
     void symbol(wchar_t c, RECT r, COLORREF color, int size);
     // Makes the picture a floating panel: round corners, a thin border, and nothing around it.
     void panel(int radius, COLORREF border);
+    // Moves the picture up, or down where rows is negative. What it leaves is as it was, to be painted over.
+    void scroll(int rows);
+    // Another picture, over a part of a panel that has no corner in it.
+    void insert(const Canvas &from, int x, int y);
+    void opaque(RECT r);
     // Shows it as the content of a layered window.
     void show(HWND window, int x, int y, int alpha = 255) const;
 

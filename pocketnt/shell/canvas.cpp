@@ -5,6 +5,7 @@
 #include <windowsx.h>
 
 #include <cmath>
+#include <cstring>
 #include <initializer_list>
 
 bool Canvas::from_right;
@@ -131,6 +132,33 @@ void Canvas::panel(int radius, COLORREF border) {
             p = static_cast<uint32_t>(out * 255 + .5f) << 24 | mix(0, c, out);  // multiplied by alpha
         }
     }
+}
+
+void Canvas::scroll(int rows) {
+    GdiFlush();
+    const int keep = height - (rows < 0 ? -rows : rows);
+    if (!pixels_ || !rows || keep <= 0) return;
+    uint32_t *first = pixels_, *other = pixels_ + static_cast<size_t>(rows < 0 ? -rows : rows) * width;
+    memmove(rows > 0 ? first : other, rows > 0 ? other : first, static_cast<size_t>(keep) * width * 4);
+}
+
+void Canvas::insert(const Canvas &from, int x, int y) {
+    GdiFlush();
+    if (!pixels_ || !from.pixels_) return;
+    if (from_right) x = width - x - from.width;
+    for (int row = 0; row < from.height; row++) {
+        const uint32_t *in = from.pixels_ + static_cast<size_t>(row) * from.width;
+        uint32_t *out = pixels_ + static_cast<size_t>(y + row) * width + x;
+        for (int i = 0; i < from.width; i++) out[i] = in[i] | 0xFF000000;
+    }
+}
+
+void Canvas::opaque(RECT r) {
+    GdiFlush();
+    r = turned(r);
+    if (!pixels_) return;
+    for (int y = r.top; y < r.bottom; y++)
+        for (int x = r.left; x < r.right; x++) pixels_[static_cast<size_t>(y) * width + x] |= 0xFF000000;
 }
 
 void Canvas::show(HWND window, int x, int y, int alpha) const {

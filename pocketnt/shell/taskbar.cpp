@@ -116,6 +116,47 @@ static bool whole_screen(HWND w) {
     return r.left <= 0 && r.top <= 0 && r.right >= GetSystemMetrics(SM_CXSCREEN) && r.bottom >= GetSystemMetrics(SM_CYSCREEN);
 }
 
+static void place();
+
+// Another shell with a taskbar of its own hides this one, as it does with Explorer's. It stays hidden then: showing it again
+// and again would have the two flicker. It comes back when those that may have hidden it, who have a window on top, are gone.
+static bool g_away;                    // hidden by ourselves
+static std::vector<HANDLE> g_hiders;  // processes
+
+static bool hidden_by_others() {
+    static ULONGLONG since;  // when nobody was seen; one that starts gets a little time for its window
+    if (g_away) return false;
+    if (IsWindowVisible(g_window)) {
+        since = 0;
+        for (HANDLE h : g_hiders) CloseHandle(h);
+        g_hiders.clear();
+        const RECT work = ui::work_area();
+        if (work.top || work.bottom < GetSystemMetrics(SM_CYSCREEN)) return false;
+        place();  // who hid it has given back the whole screen
+        return true;
+    }
+    if (g_hiders.empty()) {
+        std::vector<DWORD> ids;
+        EnumWindows([](HWND w, LPARAM p) -> BOOL {
+            auto &ids = *reinterpret_cast<std::vector<DWORD> *>(p);
+            DWORD id = 0;
+            GetWindowThreadProcessId(w, &id);
+            if (IsWindowVisible(w) && (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST) && id != GetCurrentProcessId() && std::find(ids.begin(), ids.end(), id) == ids.end())
+                ids.push_back(id);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&ids));
+        for (DWORD id : ids)
+            if (HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, id)) g_hiders.push_back(h);
+    }
+    if (std::any_of(g_hiders.begin(), g_hiders.end(), [](HANDLE h) { return WaitForSingleObject(h, 0) == WAIT_TIMEOUT; })) return true;
+    for (HANDLE h : g_hiders) CloseHandle(h);
+    g_hiders.clear();
+    if (!since) since = GetTickCount64();
+    if (GetTickCount64() - since < 3000) return true;
+    place();
+    return false;
+}
+
 // Brings the list up to date; windows keep their places and new ones go last.
 static void refresh() {
     std::vector<HWND> now;
@@ -136,7 +177,10 @@ static void refresh() {
     for (Button &b : g_buttons)
         if (b.window == g_active) b.alert = false;
     const bool away = whole_screen(front ? GetAncestor(front, GA_ROOT) : nullptr);
-    if (away == static_cast<bool>(IsWindowVisible(g_window))) ShowWindow(g_window, away ? SW_HIDE : SW_SHOWNOACTIVATE);
+    if (!hidden_by_others() && away != g_away) {
+        g_away = away;
+        ShowWindow(g_window, away ? SW_HIDE : SW_SHOWNOACTIVATE);
+    }
 }
 
 // The app has a handle at the edge for the same menu as our button. It shows it only while the button cannot be reached: under a
@@ -302,8 +346,9 @@ static void hide_tip() { ShowWindow(g_tip, SW_HIDE); }
 static void place() {
     int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN), tall = px(44);
     RECT work{g_edge, 0, w - g_edge, h - tall};
-    SystemParametersInfoW(SPI_SETWORKAREA, 0, &work, SPIF_SENDCHANGE);
-    SetWindowPos(g_window, HWND_TOPMOST, 0, h - tall, w, tall, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    const bool theirs = !g_hiders.empty();  // the work area is, too
+    if (!theirs) SystemParametersInfoW(SPI_SETWORKAREA, 0, &work, SPIF_SENDCHANGE);
+    SetWindowPos(g_window, HWND_TOPMOST, 0, h - tall, w, tall, SWP_NOACTIVATE | (theirs || g_away ? 0 : SWP_SHOWWINDOW));
 }
 
 void set_edge(int edge) { g_edge = edge; }
@@ -482,14 +527,6 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         changed();
         return 0;
-    }
-    if (msg == WM_COPYDATA) {
-        const auto *c = reinterpret_cast<const COPYDATASTRUCT *>(lp);
-        if (!c || c->dwData != kStartProgram || !c->lpData) return FALSE;
-        programs::Program p{};
-        p.path.assign(static_cast<const wchar_t *>(c->lpData), c->cbData / sizeof(wchar_t));
-        programs::start(p);  // does not wait for it
-        return TRUE;
     }
     POINT p = Canvas::pointer(w, lp);
     switch (msg) {

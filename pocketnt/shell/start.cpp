@@ -1,6 +1,7 @@
 #include "start.hpp"
 
 #include "programs.hpp"
+#include "texts.hpp"
 #include "taskbar.hpp"
 
 #include <objbase.h>
@@ -9,7 +10,9 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
+#include <memory>
 
 using programs::Program;
 using ui::px;
@@ -19,20 +22,31 @@ namespace start {
 static constexpr UINT kFound = WM_APP;  // lParam: the programs
 static constexpr UINT kBack = WM_APP + 1;  // to the front again
 static ULONGLONG g_begun;
-static constexpr UINT_PTR kSlide = 1;
+static constexpr UINT_PTR kSlide = 1, kGlide = 2;
+static constexpr ULONGLONG kSlideTime = 100;  // ms
 
 static HWND g_window;
 static bool g_shown, g_looking, g_stale;
 static std::vector<Program> g_all;
 static std::vector<std::wstring> g_pins;
 static std::wstring g_typed;
-static int g_scroll, g_height, g_selected = -1, g_step;
+static int g_scroll, g_height, g_selected = -1;
+static ULONGLONG g_opened;  // when the menu was
 
 static bool g_caret;  // in the search box, once it was touched or something was typed
 
 // A finger or the pointer that is down: dragging scrolls.
 static bool g_down, g_dragged;
 static int g_down_y, g_down_scroll;
+// How fast it went when it was let go: the list goes on by itself for a while.
+static float g_speed, g_glide;  // in pixels a ms; where it is, more exactly than g_scroll
+static int g_last_y;
+static DWORD g_last_time;
+
+// What is on the screen. The list is kept apart, so that scrolling paints only the rows that come into view.
+static std::unique_ptr<Canvas> g_list, g_frame;
+static int g_list_at, g_list_selected;  // how far it is scrolled in g_list, and what is marked there
+static bool g_list_old = true, g_frame_old = true;
 
 struct Item {
     RECT r;       // in the scrolled content
@@ -40,7 +54,7 @@ struct Item {
     bool tile;
 };
 static std::vector<Item> g_items;
-static int g_pinned_title = -1, g_apps_title = -1;
+static int g_pinned_title = -1, g_new_title = -1, g_apps_title = -1;
 
 static SIZE size() {
     RECT work = ui::work_area();
@@ -55,8 +69,9 @@ static RECT power_button() {
 }
 
 static int index_of(const std::wstring &path) {
-    for (size_t i = 0; i < g_all.size(); i++)
-        if (!lstrcmpiW(g_all[i].path.c_str(), path.c_str())) return static_cast<int>(i);
+    for (int by = 0; by < 3; by++)
+        for (size_t i = 0; i < g_all.size(); i++)
+            if (programs::is(g_all[i], path, by)) return static_cast<int>(i);
     return -1;
 }
 
@@ -75,9 +90,10 @@ static int found_at(const std::wstring &name) {
 
 static void layout() {
     g_items.clear();
+    g_list_old = true;
     RECT v = view();
     int width = v.right - v.left, y = 0;
-    g_pinned_title = g_apps_title = -1;
+    g_pinned_title = g_new_title = g_apps_title = -1;
     if (!g_typed.empty()) {
         // Best first: found in the name, then in the other names, the English one leading; earlier is better.
         std::vector<std::pair<int, int>> found;
@@ -95,22 +111,33 @@ static void layout() {
         int margin = px(12), columns = std::max(1, (width - 2 * margin) / px(88)), cell = (width - 2 * margin) / columns, n = 0;
         g_pinned_title = y;
         y += px(36);
+        std::vector<int> seen;
         for (const std::wstring &path : g_pins) {
             int i = index_of(path);
-            if (i < 0) continue;
+            if (i < 0 || std::find(seen.begin(), seen.end(), i) != seen.end()) continue;
+            seen.push_back(i);
             int x = margin + n % columns * cell, top = y + n / columns * px(84);
             g_items.push_back({{x, top, x + cell, top + px(84)}, i, true});
             n++;
         }
         y += (n + columns - 1) / columns * px(84) + px(8);
-        g_apps_title = y;
-        y += px(36);
-        int half = (width - 2 * margin) / 2;
-        for (size_t i = 0; i < g_all.size(); i++) {
-            int x = margin + static_cast<int>(i) % 2 * half, top = y + static_cast<int>(i) / 2 * px(44);
-            g_items.push_back({{x, top, x + half, top + px(44)}, static_cast<int>(i), false});
+        const int half = (width - 2 * margin) / 2;
+        auto group = [&](int &title, const std::vector<int> &of) {
+            title = y;
+            y += px(36);
+            for (size_t i = 0; i < of.size(); i++) {
+                int x = margin + static_cast<int>(i) % 2 * half, top = y + static_cast<int>(i) / 2 * px(44);
+                g_items.push_back({{x, top, x + half, top + px(44)}, of[i], false});
+            }
+            y += static_cast<int>(of.size() + 1) / 2 * px(44);
+        };
+        if (std::vector<int> fresh = programs::recent(g_all); !fresh.empty()) {
+            group(g_new_title, fresh);
+            y += px(8);
         }
-        y += static_cast<int>(g_all.size() + 1) / 2 * px(44);
+        std::vector<int> every(g_all.size());
+        for (size_t i = 0; i < every.size(); i++) every[i] = static_cast<int>(i);
+        group(g_apps_title, every);
     }
     g_height = y;
     int most = std::max(0, g_height - static_cast<int>(v.bottom - v.top));
@@ -118,24 +145,30 @@ static void layout() {
     if (g_selected >= static_cast<int>(g_items.size())) g_selected = -1;
 }
 
-static void draw() {
-    if (!g_shown) return;
-    SIZE s = size();
-    Canvas c(s.cx, s.cy);
-    c.fill({0, 0, s.cx, s.cy}, ui::kPanel);
-
-    RECT v = view();
+// A part of the list, in rows of the view.
+static void paint(int from, int to) {
+    Canvas &c = *g_list;
+    if (g_selected >= 0) {  // a marked item is painted as a whole: its mark would cover what is there
+        const int top = g_items[g_selected].r.top - g_scroll, bottom = g_items[g_selected].r.bottom - g_scroll;
+        if (top < to && bottom > from) from = std::min(from, top), to = std::max(to, bottom);
+    }
+    from = std::max(from, 0), to = std::min(to, c.height);
+    if (from >= to) return;
+    HRGN clip = CreateRectRgn(0, from, c.width, to);
+    SelectClipRgn(c.dc, clip);
+    DeleteObject(clip);
+    c.fill({0, from, c.width, to}, ui::kPanel);
     auto title = [&](int y, const wchar_t *text) {
-        if (y < 0) return;
-        RECT r{v.left + px(20), v.top + y - g_scroll, v.right, v.top + y - g_scroll + px(32)};
-        c.text(text, r, ui::kText, ui::font(13, true));
+        if (y < 0 || y - g_scroll >= to || y - g_scroll + px(32) <= from) return;
+        c.text(text, {px(20), y - g_scroll, c.width, y - g_scroll + px(32)}, ui::kText, ui::font(13, true));
     };
     title(g_pinned_title, ui::word(ui::Word::Pinned));
+    title(g_new_title, text_of(Text::Recent));
     title(g_apps_title, ui::word(ui::Word::Apps));
     for (size_t i = 0; i < g_items.size(); i++) {
         RECT r = g_items[i].r;
-        OffsetRect(&r, v.left, v.top - g_scroll);
-        if (r.bottom <= v.top || r.top >= v.bottom) continue;
+        OffsetRect(&r, 0, -g_scroll);
+        if (r.bottom <= from || r.top >= to) continue;
         const Program &p = g_all[g_items[i].program];
         if (static_cast<int>(i) == g_selected) c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, px(5), ui::kHover);
         int side = px(32);
@@ -149,15 +182,39 @@ static void draw() {
         }
     }
     if (g_items.empty() && !g_typed.empty())
-        c.text(ui::word(ui::Word::NoMatch), {v.left, v.top, v.right, v.top + px(60)}, ui::kFaint, ui::font(12), DT_CENTER);
-    int tall = v.bottom - v.top;
-    if (g_height > tall) {  // where the view is in the whole
-        int len = std::max(px(24), tall * tall / g_height), at = v.top + (tall - len) * g_scroll / (g_height - tall);
-        c.round({s.cx - px(8), at, s.cx - px(5), at + len}, px(1), ui::kFaint, 160);
-    }
+        c.text(ui::word(ui::Word::NoMatch), {0, 0, c.width, px(60)}, ui::kFaint, ui::font(12), DT_CENTER);
+    SelectClipRgn(c.dc, nullptr);
+}
 
-    // What scrolled out of the view is painted over.
-    c.fill({0, 0, s.cx, v.top}, ui::kPanel);
+static void paint_list() {
+    const RECT v = view();
+    const int wide = v.right - v.left, tall = v.bottom - v.top;
+    if (!g_list || g_list->width != wide || g_list->height != tall) g_list = std::make_unique<Canvas>(wide, tall), g_list_old = true;
+    const int moved = g_scroll - g_list_at;
+    if (g_list_old || abs(moved) >= tall) {
+        paint(0, tall);
+    } else {
+        if (moved) {
+            g_list->scroll(moved);
+            if (moved > 0) paint(tall - moved, tall);
+            else paint(0, -moved);
+        }
+        if (g_list_selected != g_selected)
+            for (int i : {g_list_selected, g_selected})
+                if (i >= 0 && i < static_cast<int>(g_items.size())) paint(g_items[i].r.top - g_scroll, g_items[i].r.bottom - g_scroll);
+    }
+    g_list_old = false;
+    g_list_at = g_scroll;
+    g_list_selected = g_selected;
+}
+
+// What is around the list.
+static void paint_frame() {
+    const SIZE s = size();
+    const RECT v = view();
+    if (!g_frame || g_frame->width != s.cx || g_frame->height != s.cy) g_frame = std::make_unique<Canvas>(s.cx, s.cy);
+    Canvas &c = *g_frame;
+    c.fill({0, 0, s.cx, s.cy}, ui::kPanel);
     c.fill({0, v.bottom, s.cx, s.cy}, ui::kBar);
     c.fill({0, v.bottom, s.cx, v.bottom + 1}, ui::kBorder);
     RECT box = search_box();
@@ -178,11 +235,37 @@ static void draw() {
     c.text(user, {foot.left + px(38), foot.top, foot.right, foot.bottom}, ui::kText, ui::font(12));
     c.symbol(0xE7E8, power_button(), ui::kText, 16);
     c.panel(px(8), ui::kBorder);
-
-    RECT work = ui::work_area();
-    c.show(g_window, work.left + px(12), work.bottom - px(12) - s.cy + g_step * px(8), 255 - g_step * 50);
     const int at = std::min<int>(text.left + typed.cx, text.right);
     SetCaretPos(Canvas::from_right ? s.cx - 1 - at : at, box.top + px(9));
+    g_frame_old = false;
+}
+
+// Where the menu is while it slides in.
+static void place() {
+    if (!g_shown || !g_frame) return;
+    const float left = 1 - std::min<float>(1, static_cast<float>(GetTickCount64() - g_opened) / kSlideTime);
+    const RECT work = ui::work_area();
+    g_frame->show(g_window, work.left + px(12), work.bottom - px(12) - g_frame->height + static_cast<int>(left * left * px(24)),
+                  255 - static_cast<int>(left * 150));
+}
+
+static void draw() {
+    if (!g_shown) return;
+    const SIZE s = size();
+    if (g_frame_old || !g_frame || g_frame->width != s.cx || g_frame->height != s.cy) paint_frame();
+    paint_list();
+    const RECT v = view();
+    Canvas &c = *g_frame;
+    c.insert(*g_list, v.left, v.top);
+    const RECT edge{v.right, v.top, s.cx - 1, v.bottom};
+    c.fill(edge, ui::kPanel);
+    const int tall = v.bottom - v.top;
+    if (g_height > tall) {  // where the view is in the whole
+        int len = std::max(px(24), tall * tall / g_height), at = v.top + (tall - len) * g_scroll / (g_height - tall);
+        c.round({s.cx - px(8), at, s.cx - px(5), at + len}, px(1), ui::kFaint, 160);
+    }
+    c.opaque(edge);
+    place();
 }
 
 // The phone's keyboard comes when a window that was touched has the caret, so the menu has it only while the search box is meant.
@@ -192,6 +275,7 @@ static void caret(bool on) {
     if (on) {
         CreateCaret(g_window, nullptr, 1, px(18));
         ShowCaret(g_window);
+        g_frame_old = true;
         draw();  // and puts it in its place
     } else {
         DestroyCaret();
@@ -216,7 +300,10 @@ static void hide() {
     g_shown = false;
     g_down = false;
     KillTimer(g_window, kSlide);
+    KillTimer(g_window, kGlide);
     ShowWindow(g_window, SW_HIDE);
+    g_list.reset();
+    g_frame.reset();
 }
 
 static void show() {
@@ -224,7 +311,8 @@ static void show() {
     g_typed.clear();
     g_scroll = 0;
     g_selected = -1;
-    g_step = 3;
+    g_opened = GetTickCount64();
+    g_frame_old = true;
     layout();
     draw();
     ShowWindow(g_window, SW_SHOW);
@@ -271,10 +359,11 @@ static void select(int item) {
 }
 
 static void scroll_to(int y) {
-    int before = g_scroll;
+    const RECT v = view();
+    y = std::clamp(y, 0, std::max(0, g_height - static_cast<int>(v.bottom - v.top)));
+    if (y == g_scroll) return;
     g_scroll = y;
-    layout();
-    if (g_scroll != before) draw();
+    draw();
 }
 
 // With the arrow keys: the nearest item in that direction.
@@ -300,12 +389,13 @@ static void move(int dx, int dy) {
     const RECT &r = g_items[best].r;
     if (r.top < g_scroll) g_scroll = r.top - px(36);
     if (r.bottom > g_scroll + v.bottom - v.top) g_scroll = r.bottom - (v.bottom - v.top);
-    layout();
+    g_scroll = std::max(g_scroll, 0);
     draw();
 }
 
 static void typed_changed() {
     caret(true);
+    g_frame_old = true;
     g_scroll = 0;
     layout();
     g_selected = !g_typed.empty() && !g_items.empty() ? 0 : -1;
@@ -313,15 +403,23 @@ static void typed_changed() {
 }
 
 static void item_menu(int item, POINT at) {
-    std::wstring path = g_all[g_items[item].program].path;
-    auto pinned = std::find_if(g_pins.begin(), g_pins.end(), [&](const std::wstring &p) { return !lstrcmpiW(p.c_str(), path.c_str()); });
+    const int program = g_items[item].program;
+    auto pinned = std::find_if(g_pins.begin(), g_pins.end(), [&](const std::wstring &p) { return index_of(p) == program; });
     HMENU menu = CreatePopupMenu();
     AppendMenuW(menu, MF_STRING, 1, ui::word(pinned == g_pins.end() ? ui::Word::Pin : ui::Word::Unpin));
+    AppendMenuW(menu, MF_STRING, 2, ui::word(ui::Word::ToDesktop));
+    if (programs::can_limit(g_all[program])) AppendMenuW(menu, MF_STRING, 3, text_of(Text::NoAdmin));
     UINT command = TrackPopupMenu(menu, Canvas::menu(TPM_RETURNCMD), at.x, at.y, 0, g_window, nullptr);
     DestroyMenu(menu);
+    if (command == 3) {
+        const programs::Program p = g_all[program];
+        hide();
+        return programs::start_limited(p);
+    }
+    if (command == 2) programs::to_desktop(g_all[program]);
     if (command != 1) return;
-    if (pinned == g_pins.end()) g_pins.push_back(path);
-    else g_pins.erase(pinned);
+    if (pinned == g_pins.end()) g_pins.push_back(g_all[program].path);
+    else std::erase_if(g_pins, [&](const std::wstring &p) { return index_of(p) == program; });
     programs::set_pins(g_pins);
     layout();
     draw();
@@ -350,14 +448,23 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             delete all;
             g_looking = false;
             layout();
+            // What was typed may be found only now: Enter opens it, as if it had been there before.
+            if (g_selected < 0 && !g_typed.empty() && !g_items.empty()) g_selected = 0;
             draw();
             return 0;
         }
         case WM_TIMER:
             if (wp == kSlide) {
-                if (g_step > 0) g_step--;
-                if (!g_step) KillTimer(w, kSlide);
-                draw();
+                if (GetTickCount64() - g_opened >= kSlideTime) KillTimer(w, kSlide);
+                place();
+            } else if (wp == kGlide) {
+                const DWORD now = GetTickCount(), past = std::min<DWORD>(now - g_last_time, 50);
+                const int before = g_scroll;
+                g_last_time = now;
+                g_glide += g_speed * past;
+                g_speed *= std::pow(0.997f, static_cast<float>(past));
+                scroll_to(static_cast<int>(g_glide));
+                if (std::fabs(g_speed) < 0.05f || (g_scroll == before && std::fabs(g_glide - g_scroll) >= 1)) KillTimer(w, kGlide);
             }
             return 0;
         case WM_ACTIVATE:
@@ -368,13 +475,20 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                 PostMessageW(w, kBack, 0, 0);
             else hide();
             return 0;
+        case kPinned:
+            g_pins = programs::pins();
+            look();
+            return 0;
         case kBack:
             if (g_shown) SetForegroundWindow(w), SetFocus(w);
             return 0;
         case WM_KILLFOCUS: caret(false); return 0;
         case WM_LBUTTONDOWN:
             g_down = true;
-            g_dragged = false;
+            g_dragged = KillTimer(w, kGlide);  // stops the list, and starts nothing
+            g_speed = 0;
+            g_last_y = y;
+            g_last_time = GetMessageTime();
             g_down_y = y;
             g_down_scroll = g_scroll;
             SetCapture(w);
@@ -383,6 +497,11 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEMOVE:
             if (g_down && (g_dragged || abs(y - g_down_y) > px(8))) {
                 g_dragged = true;
+                if (const DWORD now = GetMessageTime(); now != g_last_time) {
+                    g_speed = g_speed * .4f + .6f * static_cast<float>(g_last_y - y) / static_cast<float>(now - g_last_time);
+                    g_last_time = now;
+                    g_last_y = y;
+                }
                 scroll_to(g_down_scroll + g_down_y - y);
             } else if (!g_down) {
                 select(item_at(x, y));
@@ -392,6 +511,11 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             bool click = g_down && !g_dragged;
             g_down = false;
             ReleaseCapture();
+            if (g_dragged && static_cast<DWORD>(GetMessageTime()) - g_last_time < 60 && std::fabs(g_speed) > 0.2f) {
+                g_glide = static_cast<float>(g_scroll);
+                g_last_time = GetTickCount();
+                SetTimer(w, kGlide, 15, nullptr);
+            }
             if (!click) return 0;
             RECT power = power_button(), search = search_box();
             POINT p{x, y};
@@ -446,6 +570,8 @@ void init() {
 }
 
 void toggle() {
+    // A second tap, by somebody who thinks that the first one did not count, does not close it.
+    if (g_shown && GetTickCount64() - g_opened < 600) return;
     if (g_shown) hide();
     else show();
 }
