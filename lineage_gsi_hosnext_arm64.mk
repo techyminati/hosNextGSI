@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# HosNextGSI: a generic arm64 GSI that boots into Windows (based on
-# PocketNT) with no zygote. Runs on the device's own vendor.
+# HosNextGSI: a generic arm64 GSI that boots into HUAWEI HarmonyOS (run by
+# Droidmony's runtime) with no zygote. Runs on the device's own vendor.
 # The name must match lineage_gsi_% for LineageOS to treat it as a GSI.
 # userdebug: Lineage would ask for adb authorisation (device.mk: adb is off, and open once on).
 ifeq ($(TARGET_BUILD_VARIANT),userdebug)

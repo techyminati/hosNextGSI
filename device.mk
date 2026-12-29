@@ -1,46 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# PocketNT itself, and what starts and looks after it.
+# HarmonyOS' runtime (Droidmony's msh, with its overlay) and what starts and looks after it.
 PRODUCT_PACKAGES += \
     init.hosnext.rc \
     hosnext-boot \
     hosnext-watch \
-    pocketnt \
-    pntgpu \
-    pntvk \
-    pntsound
+    hosnext-msh \
+    hosnext-msh.bin
 
-# Its Windows programs: the shell, and for ARM64, x64 and x86 the graphics and sound drivers and
-# what keeps the assemblies that programs share.
-PRODUCT_PACKAGES += \
-    hosnext-pntshell.exe \
-    hosnext-pntd3d.dll \
-    hosnext-pntd3d64.dll \
-    hosnext-pntd3d32.dll \
-    hosnext-pntaudio.dll \
-    hosnext-pntaudio64.dll \
-    hosnext-pntaudio32.dll \
-    hosnext-pntsxs.dll \
-    hosnext-pntsxs64.dll \
-    hosnext-pntsxs32.dll
+# HarmonyOS' guest services, which run as root beside it (hosnext-guest follow).
+PRODUCT_PACKAGES += hosnext-guest
 
-# The other Windows: 10 Mobile, on WinDroid's kernel, from an image the user brings.
-PRODUCT_PACKAGES += \
-    hosnext-mobile-pocketnt \
-    hosnext-mobile-pntgpu \
-    w10m-pack
-
-# First-run setup and recovery (recovery/).
+# First-run setup and recovery (recovery/), and the install and upgrade of HarmonyOS (setup/).
 PRODUCT_PACKAGES += \
     hosnext-recovery \
     hosnext-recovery-wait \
     hosnext-wifi \
-    hosnext-setup \
-    pntsetup
+    hosnext-setup
 
-# Windows on the phone's own screen, with its touches and buttons (display/).
+# HarmonyOS on the phone's own screen, with its touches and buttons (display/).
 PRODUCT_PACKAGES += hosnext-display
 
-# Sound without the framework (audio/): what audioserver waits for. pntsound plays and records.
+# Sound without the framework (audio/): what audioserver waits for.
 PRODUCT_PACKAGES += hosnext-audio-services
 
 # The power HAL's hints while the screen is touched (perf/).
@@ -53,7 +33,7 @@ PRODUCT_PACKAGES += HosnextRemovePackages
 $(call inherit-product, device/hosnext/slim/slim.mk)
 
 # No Android boot animation: the screen stays on the bootloader's picture until Recovery or
-# Windows draws.
+# HarmonyOS draws.
 PRODUCT_SYSTEM_EXT_PROPERTIES += debug.sf.nobootanimation=1
 
 # A Mali vendor service logs every query about compression, over a thousand lines a second
