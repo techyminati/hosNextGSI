@@ -24,6 +24,7 @@
 #include <utils/String8.h>
 
 #include "backlight.h"
+#include "fit.h"
 
 using namespace android;
 using Transaction = SurfaceComposerClient::Transaction;
@@ -45,6 +46,7 @@ int gRotation = 0;
 int gWidth = 0, gHeight = 0;  // of the picture's layer
 float gLevel = -1;
 bool gLights = false;  // the brightness is the lights HAL's
+bool gKeepShape = false;
 
 bool find(ui::DisplayMode* mode) {
     std::vector<PhysicalDisplayId> ids;
@@ -69,11 +71,13 @@ void place(Transaction& t, const sp<SurfaceControl>& layer, float x, float y, fl
     }
 }
 
-// How much larger the picture is on the panel, along its own axes.
-void scales(int width, int height, float* sx, float* sy) {
-    const bool turned = gRotation % 180 != 0;
-    *sx = float(turned ? gSize.height : gSize.width) / width;
-    *sy = float(turned ? gSize.width : gSize.height) / height;
+// The panel's size along the picture's own axes.
+Mode panel() {
+    return gRotation % 180 ? Mode{gSize.height, gSize.width} : gSize;
+}
+
+Fit fitted(int width, int height) {
+    return fit(width, height, panel().width, panel().height, gKeepShape);
 }
 
 bool makePicture(int width, int height) {
@@ -87,10 +91,9 @@ bool makePicture(int width, int height) {
         gPicture.clear();
         return false;
     }
-    float sx, sy;
-    scales(width, height, &sx, &sy);
+    const Fit f = fitted(width, height);
     Transaction t;
-    place(t, gPicture, 0, 0, sx, sy);
+    place(t, gPicture, f.left, f.top, f.scaleX, f.scaleY);
     t.setLayer(gPicture, 1).show(gPicture).show(gRoot).apply();
     gPictureSurface = gPicture->getSurface();
     ANativeWindow_setBuffersGeometry(gPictureSurface.get(), width, height,
@@ -176,6 +179,12 @@ bool open(int rotation) {
     return true;
 }
 
+void keepShape(bool keep) {
+    if (keep == gKeepShape) return;
+    gKeepShape = keep;
+    gWidth = gHeight = 0;  // the next picture gets a layer in its new place
+}
+
 const Mode& size() {
     return gSize;
 }
@@ -208,10 +217,9 @@ void pointer(bool shown, int x, int y, int width, int height) {
     if (gPointer == nullptr || width <= 0 || height <= 0) return;
     Transaction t;
     if (shown) {
-        float sx, sy;
-        scales(width, height, &sx, &sy);
+        const Fit f = fitted(width, height);
         const float larger = std::max(1.f, std::min(gSize.width, gSize.height) / 540.f);
-        place(t, gPointer, x * sx, y * sy, larger, larger);
+        place(t, gPointer, f.left + x * f.scaleX, f.top + y * f.scaleY, larger, larger);
         t.show(gPointer);
     } else {
         t.hide(gPointer);
@@ -226,8 +234,11 @@ void toPicture(float u, float v, int width, int height, int* x, int* y) {
     case 180: a = 1 - u, b = 1 - v; break;
     case 270: a = 1 - v, b = u; break;
     }
-    *x = std::clamp(int(a * width), 0, std::max(width - 1, 0));
-    *y = std::clamp(int(b * height), 0, std::max(height - 1, 0));
+    if (width <= 0 || height <= 0) {
+        *x = *y = 0;
+        return;
+    }
+    wingsi::toPicture(fitted(width, height), a, b, width, height, panel().width, panel().height, x, y);
 }
 
 void power(bool on) {

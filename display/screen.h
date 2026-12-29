@@ -20,6 +20,9 @@ bool mode(Mode* m);
 bool open(int rotation);
 const Mode& size();
 
+// Whether pictures keep their shape, with black beside them, or fill the panel (fit.h).
+void keepShape(bool keep);
+
 // Draws this part of a picture.
 void draw(const uint32_t* pixels, int width, int height, int stride, Box dirty);
 
