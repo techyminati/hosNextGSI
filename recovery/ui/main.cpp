@@ -108,6 +108,8 @@ void powerSheet();
 void systemScreen();
 bool inTheWay();
 void run(const std::string& title, const char* command, const System& s);
+lv_obj_t* middle(lv_obj_t* paragraph);
+const char* systemIcon(const System& s);
 std::string gigabytes(long long n);
 
 // Where Developer Options and About lead back to.
@@ -180,7 +182,7 @@ void passwordScreen(const Network& n) {
     lv_obj_t* k = lv_keyboard_create(p.screen);
     lv_obj_add_flag(k, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_set_size(k, lv_display_get_horizontal_resolution(nullptr), ui::pt(290));
-    lv_obj_align(k, LV_ALIGN_BOTTOM_LEFT, -ui::pt(20), 0);
+    lv_obj_align(k, LV_ALIGN_BOTTOM_LEFT, -ui::pt(ui::kMargin), 0);
     lv_keyboard_set_textarea(k, text);
     lv_keyboard_set_popovers(k, true);
     lv_obj_set_style_bg_color(k, lv_color_hex(ui::kKeyboard), 0);
@@ -196,8 +198,10 @@ void passwordScreen(const Network& n) {
     lv_obj_set_style_text_color(k, lv_color_hex(ui::kText), LV_PART_ITEMS);
     lv_obj_set_style_shadow_width(k, 0, LV_PART_ITEMS);
     lv_obj_set_style_border_width(k, 0, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(k, lv_color_hex(ui::kAccent), LV_PART_ITEMS | static_cast<int>(LV_STATE_CHECKED));
-    lv_obj_set_style_text_color(k, lv_color_white(), LV_PART_ITEMS | static_cast<int>(LV_STATE_CHECKED));
+    // The keys that are no letters.
+    const auto special = LV_PART_ITEMS | static_cast<int>(LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(k, lv_color_hex(ui::kTrack), special);
+    lv_obj_set_style_text_color(k, lv_color_hex(ui::kText), special);
     lv_obj_add_event_cb(k, [](lv_event_t*) { auto f = join; f(); }, LV_EVENT_READY, nullptr);
     lv_obj_add_event_cb(k, [](lv_event_t*) { lv_async_call([](void*) { wifiScreen(); }, nullptr); },
                         LV_EVENT_CANCEL, nullptr);
@@ -225,7 +229,9 @@ void wifiScreen() {
         if (gFirstRun) welcomeScreen();
         else menuScreen();
     });
-    lv_obj_t* status = ui::paragraph(p.body, "");
+    lv_obj_t* state = ui::item(ui::card(p.body), {ui::kIconWifi, ui::kBlue, "Wi-Fi", "", " "});
+    lv_obj_t* status = lv_obj_get_child(state, -1);
+    ui::caption(p.body, "Available networks");
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* next = nullptr;
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
@@ -256,7 +262,8 @@ void wifiScreen() {
         lv_obj_clean(holder);
         for (const auto& n : list) {
             const bool current = n.ssid == s.ssid;
-            std::string right = n.security == "open" ? "Open  " : "";
+            std::string right = n.security == "open" || n.security == "owe"
+                                        ? "" : std::string(ui::kIconLock) + "  ";
             right += LV_SYMBOL_WIFI;
             std::string detail;
             if (current && s.state == "online") detail = "Connected";
@@ -316,6 +323,10 @@ void install(const std::string& file) {
     installScreen();
 }
 
+const char* systemIcon(const System& s) {
+    return strcmp(s.kind, "pc") ? ui::kIconPhone : ui::kIconComputer;
+}
+
 void termsScreen() {
     const System& s = *gInstalls;
     auto p = ui::page("Before You Install", "Back", [] { systemScreen(); });
@@ -327,17 +338,18 @@ void termsScreen() {
                   "HosNextGSI contains no HUAWEI software and is not affiliated with, endorsed or "
                   "supported by HUAWEI. Whether you may use this firmware here is yours to check.");
     lv_obj_t* c = ui::card(p.body);
-    ui::row(c, s.name, "", nullptr, ui::kText,
-            std::string(s.version) + ", " + s.machine + " firmware");
+    ui::item(c, {systemIcon(s), ui::kBlue, s.name, "",
+                 std::string(s.version) + ", " + s.machine + " firmware"});
     ui::row(c, "Download", rounded(s.size / 100000000 * 100000000));
     ui::row(c, "Free storage needed", rounded(s.room));
     const auto files = packages();
     if (!files.empty()) {
-        ui::paragraph(p.body, "Or use a package that is in the download folder:");
+        ui::caption(p.body, "Or use a package from the download folder");
         lv_obj_t* f = ui::card(p.body);
         for (const auto& path : files) {
-            ui::row(f, std::filesystem::path(path).filename().string(), LV_SYMBOL_RIGHT,
-                    [path] { install(path); });
+            ui::item(f, {ui::kIconPackage, ui::kYellow,
+                         std::filesystem::path(path).filename().string(), "", ""},
+                     [path] { install(path); });
         }
     }
     ui::paragraph(p.body, "Keep the device connected to power.", ui::fonts().footnote);
@@ -384,13 +396,14 @@ void systemScreen() {
     for (const System& s : hosnext::kSystems) {
         const bool there = installed(s), chosen = there && &s == gSystem;
         lv_obj_t* c = ui::card(p.body);
-        ui::row(c, s.name, chosen ? LV_SYMBOL_OK : LV_SYMBOL_RIGHT, [&s] { tapSystem(s); },
-                chosen ? ui::kAccent : ui::kText,
-                chosen ? "Installed, starts with the device"
-                       : there ? "Installed" : std::string("From the ") + s.machine + " firmware");
-        ui::row(c, std::string("Download ") + rounded(s.size / 100000000 * 100000000), "",
-                nullptr, ui::kSecondary, rounded(s.room) + " free to install, then " +
-                                                 rounded(s.kept));
+        ui::item(c, {systemIcon(s), strcmp(s.kind, "pc") ? ui::kBlue : ui::kViolet, s.name, "",
+                     chosen  ? "Installed, starts with the device"
+                     : there ? "Installed"
+                             : std::string("From the ") + s.machine + " firmware"},
+                 [&s] { tapSystem(s); });
+        ui::row(c, "Version", s.version);
+        ui::row(c, "Download", rounded(s.size / 100000000 * 100000000));
+        ui::row(c, "Free storage needed", rounded(s.room));
     }
     show(nullptr);
 }
@@ -401,37 +414,50 @@ std::string gigabytes(long long n) {
     return s;
 }
 
+lv_obj_t* middle(lv_obj_t* paragraph) {
+    lv_obj_set_style_text_align(paragraph, LV_TEXT_ALIGN_CENTER, 0);
+    return paragraph;
+}
+
+// The ring of light in the middle of a page's upper half.
+lv_obj_t* ringOnTop(lv_obj_t* body, int value) {
+    lv_obj_t* holder = lv_obj_create(body);
+    lv_obj_remove_style_all(holder);
+    lv_obj_remove_flag(holder, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(holder, LV_PCT(100), ui::pt(280));
+    lv_obj_t* r = ui::ring(holder, 232, value);
+    lv_obj_center(r);
+    return r;
+}
+
 void doneScreen() {
-    auto p = ui::page("All Set");
-    ui::paragraph(p.body,
-                  std::string(gSystem->name) + " is installed. Its first start takes a few minutes.",
-                  ui::fonts().body, ui::kText);
-    ui::paragraph(p.body,
-                  "To come back to HosNextGSI Recovery, press Volume Down while the device is "
-                  "starting.");
+    auto p = ui::page("");
+    lv_obj_t* r = ringOnTop(p.body, 1000);
+    lv_obj_center(ui::label(r, LV_SYMBOL_OK, ui::fonts().huge, ui::kAccent));
+    middle(ui::paragraph(p.body, "All Set", ui::fonts().largeTitle, ui::kText));
+    middle(ui::paragraph(p.body,
+                         std::string(gSystem->name) +
+                                 " is installed. Its first start takes a few minutes.",
+                         ui::fonts().body, ui::kText));
+    middle(ui::paragraph(p.body,
+                         "To come back to HosNextGSI Recovery, press Volume Down while the device "
+                         "is starting."));
     ui::button(p.footer, "Start HarmonyOS", [] { gQuit = true; });
     show(nullptr);
 }
 
 void installScreen() {
     auto p = ui::page("Installing");
-    lv_obj_t* c = ui::card(p.body);
-    lv_obj_set_style_pad_all(c, ui::pt(20), 0);
-    lv_obj_set_style_pad_row(c, ui::pt(12), 0);
-    lv_obj_t* percent = ui::label(c, "0%", ui::fonts().huge, ui::kText);
-    lv_obj_t* what = ui::paragraph(c, "Starting...", ui::fonts().title, ui::kText);
-    lv_obj_t* bar = lv_bar_create(c);
-    lv_obj_set_size(bar, LV_PCT(100), ui::pt(8));
-    lv_bar_set_range(bar, 0, 1000);
-    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kSeparator), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kAccent), LV_PART_INDICATOR);
-    lv_obj_t* detail = ui::paragraph(c, "");
-    lv_obj_t* problem = ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed);
-    ui::paragraph(p.body,
-                  "Keep the device connected to power. The firmware is unpacked while it arrives: a "
-                  "lost connection is waited for, but an installation that is stopped starts over.",
-                  ui::fonts().footnote);
+    lv_obj_t* ring = ringOnTop(p.body, 0);
+    lv_obj_t* percent = ui::label(ring, "0%", ui::fonts().huge, ui::kText);
+    lv_obj_center(percent);
+    lv_obj_t* what = middle(ui::paragraph(p.body, "Starting...", ui::fonts().title, ui::kText));
+    lv_obj_t* detail = middle(ui::paragraph(p.body, ""));
+    lv_obj_t* problem = middle(ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed));
+    middle(ui::paragraph(p.footer,
+                         "Keep the device connected to power. A lost connection is waited for, but "
+                         "an installation that is stopped starts over.",
+                         ui::fonts().footnote));
     // Asked first: gigabytes may be lost.
     auto stopThen = [](std::function<void()> then) {
         if (gSetup.finishing()) return;
@@ -449,12 +475,12 @@ void installScreen() {
     lv_obj_t* action = ui::button(p.footer, "Stop", [stopThen] {
         if (gSetup.running()) stopThen([] {});
         else startSetup();
-    });
+    }, false);
     lv_obj_t* wifi = ui::button(p.footer, "Wi-Fi", [stopThen] {
         stopThen([] { wifiScreen(); });
     }, false);
 
-    show([percent, what, bar, detail, problem, action, wifi] {
+    show([ring, percent, what, detail, problem, action, wifi] {
         gSetup.poll();
         if (gSetup.done) {
             choose(*gInstalls);
@@ -463,7 +489,8 @@ void installScreen() {
             return;
         }
         std::string title, info;
-        int value = lv_bar_get_value(bar);
+        static int value;
+        if (gSetup.have == 0 && gSetup.step.empty()) value = 0;
         if (!gSetup.installing) {
             title = gSetup.step == "verify" ? "Verifying..." : "Downloading...";
             if (gSetup.total > 0) {
@@ -500,7 +527,8 @@ void installScreen() {
             lv_obj_set_style_opa(b, gSetup.finishing() ? LV_OPA_30 : LV_OPA_COVER, 0);
         }
         lv_label_set_text(what, title.c_str());
-        lv_bar_set_value(bar, value, LV_ANIM_OFF);
+        value = std::clamp(value, 0, 1000);
+        ui::setRing(ring, value);
         lv_label_set_text(percent, (std::to_string(value / 10) + "%").c_str());
         lv_label_set_text(detail, info.c_str());
         lv_label_set_text(problem, trouble.c_str());
@@ -515,7 +543,11 @@ void installScreen() {
 // Who made it, and under which terms: the GPL asks for no less.
 void aboutScreen() {
     auto p = ui::page("About", "Back", [] { gUp(); });
-    ui::paragraph(p.body, "HosNextGSI", ui::fonts().title, ui::kText);
+    lv_obj_t* top = lv_obj_create(p.body);
+    lv_obj_remove_style_all(top);
+    lv_obj_set_size(top, LV_PCT(100), ui::pt(92));
+    lv_obj_center(ui::ring(top, 84));
+    middle(ui::paragraph(p.body, "HosNextGSI", ui::fonts().title, ui::kText));
     ui::paragraph(p.body,
                   "Free and open source software by Aryan Sinha (techyminati), under the GNU "
                   "General Public License, version 3 or later; the parts from Droidmony under the "
@@ -531,6 +563,8 @@ void aboutScreen() {
     ui::row(b, "LineageOS", "", nullptr, ui::kText, "lineageos.org, mostly Apache-2.0");
     ui::row(b, "LVGL", "", nullptr, ui::kText, "lvgl.io, MIT");
     ui::row(b, "Inter", "", nullptr, ui::kText, "rsms.me/inter, OFL-1.1");
+    ui::row(b, "Material Symbols by Google", "", nullptr, ui::kText,
+            "fonts.google.com/icons, Apache-2.0");
     ui::paragraph(p.body,
                   "HosNextGSI is not made, endorsed or supported by HUAWEI, Google or the projects "
                   "it builds on. HarmonyOS is a trademark of HUAWEI, and is not part of HosNextGSI.",
@@ -538,33 +572,42 @@ void aboutScreen() {
     show(nullptr);
 }
 
+// What is there before anything is installed, too.
 void deviceRows(lv_obj_t* parent, std::function<void()> up) {
     lv_obj_t* c = ui::card(parent);
-    ui::row(c, "Display", LV_SYMBOL_RIGHT, [up] {
+    ui::item(c, {ui::kIconDisplay, ui::kGreen, "Display", "", ""}, [up] {
         gUp = up;
         displayScreen();
     });
-    ui::row(c, "Developer Options", LV_SYMBOL_RIGHT, [up] {
+    ui::item(c, {ui::kIconCode, ui::kSteel, "Developer Options", "", ""}, [up] {
         gUp = up;
         developerScreen();
     });
-    ui::row(c, "Restart or Power Off", LV_SYMBOL_RIGHT, [] { powerSheet(); });
-    ui::row(c, "About HosNextGSI", LV_SYMBOL_RIGHT, [up] {
+    ui::item(c, {ui::kIconPower, ui::kDanger, "Restart or Power Off", "", ""},
+             [] { powerSheet(); });
+    ui::item(c, {ui::kIconInfo, ui::kBlue, "About HosNextGSI", "", ""}, [up] {
         gUp = up;
         aboutScreen();
     });
 }
 
 void welcomeScreen() {
-    auto p = ui::page("Welcome");
-    ui::paragraph(p.body, "HarmonyOS on this device, on Android's kernel.", ui::fonts().body,
-                  ui::kText);
-    ui::paragraph(p.body,
-                  "Join a network, choose a phone or a desktop HarmonyOS, and it is downloaded "
-                  "from HUAWEI and installed.");
-    deviceRows(p.body, [] { welcomeScreen(); });
-    ui::paragraph(p.body, "Free and open source, by techyminati.", ui::fonts().footnote);
+    auto p = ui::page("");
+    lv_obj_t* r = ringOnTop(p.body, 1000);
+    lv_obj_center(ui::label(r, "Hello", ui::fonts().largeTitle, ui::kText));
+    middle(ui::paragraph(p.body, "Welcome to HosNextGSI", ui::fonts().title, ui::kText));
+    middle(ui::paragraph(p.body,
+                         "HarmonyOS on this device. Join a network, choose the phone's or the "
+                         "computer's HarmonyOS, and it is downloaded from HUAWEI and installed."));
+    middle(ui::paragraph(p.body, "Free and open source, by techyminati.", ui::fonts().footnote));
     ui::button(p.footer, "Get Started", [] { checkScreen(); });
+    ui::button(p.footer, "More Options", [] {
+        static const auto up = [] { welcomeScreen(); };
+        ui::sheet("More Options", {{"Display", [] { gUp = up; displayScreen(); }},
+                                   {"Developer Options", [] { gUp = up; developerScreen(); }},
+                                   {"Restart or Power Off", [] { powerSheet(); }},
+                                   {"About HosNextGSI", [] { gUp = up; aboutScreen(); }}});
+    }, false);
     show(nullptr);
 }
 
@@ -584,8 +627,9 @@ bool blocked(const std::vector<hosnext::Check>& checks) {
 void checkScreen() {
     auto p = ui::page("This Device", gFirstRun ? "Back" : "Recovery", [] { home(); });
     lv_obj_t* holder = ui::card(p.body);
-    lv_obj_t* verdict = ui::paragraph(p.body, "", ui::fonts().footnote);
-    lv_obj_t* missing = ui::paragraph(p.body, "", ui::fonts().footnote);
+    lv_obj_t* verdict = ui::caption(p.body, "");
+    lv_obj_t* missing = ui::caption(p.body, "");
+    lv_obj_add_flag(missing, LV_OBJ_FLAG_HIDDEN);
     deviceRows(p.body, [] { checkScreen(); });
     const auto found = checks();
     bool warned = false;
@@ -594,13 +638,13 @@ void checkScreen() {
         const bool fail = c.level == hosnext::Level::kFail;
         warned |= c.level == hosnext::Level::kWarn;
         if (!c.details.empty()) details += (details.empty() ? "" : "\n") + c.details;
-        ui::row(holder, c.name, fail ? LV_SYMBOL_CLOSE
-                                    : c.level == hosnext::Level::kWarn ? LV_SYMBOL_WARNING
-                                                                      : LV_SYMBOL_OK,
-                nullptr, fail ? ui::kRed : ui::kText, c.result);
+        const bool warn = c.level == hosnext::Level::kWarn;
+        ui::item(holder, {fail ? ui::kIconBad : warn ? ui::kIconWarning : ui::kIconGood,
+                          fail ? ui::kRed : warn ? ui::kYellow : ui::kGreen, c.name, "", c.result});
     }
     const bool stop = blocked(found);
     lv_label_set_text(missing, details.c_str());
+    if (!details.empty()) lv_obj_remove_flag(missing, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(verdict, stop     ? "This device cannot run HarmonyOS."
                                : warned ? "It can run here, with the limits above."
                                         : "This device can run HarmonyOS.");
@@ -692,7 +736,8 @@ void storageScreen() {
     }).detach();
 
     lv_obj_t* first = ui::card(p.body);
-    lv_obj_t* downloads = ui::row(first, "Delete Downloads", "...", [] {
+    lv_obj_t* downloads = ui::item(
+            first, {ui::kIconDownload, ui::kCyan, "Delete Downloads", "...", ""}, [] {
         ui::confirm("Delete Downloads?",
                     "Downloaded and copied update packages are removed.", "Delete",
                     [] {
@@ -701,24 +746,26 @@ void storageScreen() {
                     },
                     true);
     });
-    lv_obj_t* logs = ui::row(first, "Clear Logs", "...", [] {
+    lv_obj_t* logs = ui::item(
+            first, {ui::kIconLogs, ui::kSteel, "Clear Logs", "...", ""}, [] {
         if (inTheWay()) return;
         ui::confirm("Clear Logs?", "Logs and temporary files are removed.", "Clear", [] {
             empty("tmp");
             storageScreen();
         });
     });
+    ui::caption(p.body, "Erase a system and everything in it");
     lv_obj_t* second = ui::card(p.body);
     lv_obj_t* erase[2];
     for (int i = 0; i < 2; i++) {
         const System& s = hosnext::kSystems[i];
-        erase[i] = ui::row(second, std::string("Erase ") + s.name, "...", [&s] {
+        erase[i] = ui::item(second, {systemIcon(s), ui::kDanger, s.name, "...", ""}, [&s] {
             if (inTheWay()) return;
             ui::confirm(std::string("Erase ") + s.name + "?",
                         "The system and everything in it (apps, files, accounts, settings) is "
                         "removed. This cannot be undone.",
                         "Erase", [&s] { run("Erasing", "erase", s); }, true);
-        }, ui::kRed);
+        });
     }
     show([sizes, downloads, logs, first = erase[0], second = erase[1]] {
         auto fill = [](lv_obj_t* row, long long n) {
@@ -770,28 +817,27 @@ void setting(lv_obj_t* card, const char* title, const char* property, const char
         choices.push_back({v.label, [property, value = v.value] {
             SetProperty(property, value);
             redrawDisplay();
-        }});
+        }, now == v.value});
     }
-    ui::row(card, title, shown, [title, choices] { ui::sheet(title, choices); });
+    ui::row(card, title, shown + "  " LV_SYMBOL_RIGHT, [title, choices] { ui::sheet(title, choices); });
 }
 
 void displayScreen() {
     auto p = ui::page("Display", "Back", [] { gUp(); });
     lv_obj_t* c = ui::card(p.body);
     const bool dark = GetProperty("persist.hosnext.theme", "") == "dark";
-    ui::row(c, "Dark Recovery", dark ? "On" : "Off", [dark] {
+    ui::toggle(c, "Dark Mode", dark, [dark] {
         SetProperty("persist.hosnext.theme", dark ? "light" : "dark");
         ui::setDark(!dark);
         redrawDisplay();
     });
+    ui::caption(p.body, "HarmonyOS' screen");
     lv_obj_t* d = ui::card(p.body);
     setting(d, "Rotation", "persist.hosnext.rotation",
             !strcmp(gSystem->kind, "pc") ? "90" : "0",  // as hosnext-display has it
             {{"0°", "0"}, {"90°", "90"}, {"180°", "180"}, {"270°", "270"}});
     setting(d, "Brightness", "persist.hosnext.brightness", "60",
             {{"20%", "20"}, {"40%", "40"}, {"60%", "60"}, {"80%", "80"}, {"100%", "100"}});
-    ui::paragraph(p.body, "Rotation and brightness are those of HarmonyOS' screen.",
-                  ui::fonts().footnote);
     show(nullptr);
 }
 
@@ -885,7 +931,7 @@ void developerScreen() {
     static const auto redraw = [] { lv_async_call([](void*) { developerScreen(); }, nullptr); };
 
     lv_obj_t* first = ui::card(p.body);
-    ui::row(first, "USB Debugging", on ? "On" : "Off", [on] {
+    ui::toggle(first, "USB Debugging", on, [on] {
         if (on) {
             ui::confirm("Turn Off USB Debugging?",
                         "A connected computer is disconnected. It can be turned on again here.",
@@ -900,7 +946,7 @@ void developerScreen() {
     lv_obj_t* wifi = nullptr;
     if (on) {
         const bool overWifi = adb::wifi();
-        wifi = ui::row(first, "Debugging over Wi-Fi", overWifi ? "On" : "Off", [overWifi] {
+        wifi = ui::toggle(first, "Debugging over Wi-Fi", overWifi, [overWifi] {
             if (overWifi) {
                 adb::setWifi(false);
                 redraw();
@@ -913,7 +959,7 @@ void developerScreen() {
                                 : "ANYONE on the same network can then control this device: this "
                                   "build asks no computer for its key.",
                         "Turn On", [] { adb::setWifi(true); redraw(); });
-        }, ui::kText, " ");
+        }, " ");
     }
 
     if (adb::authRequired()) {
@@ -943,57 +989,55 @@ void developerScreen() {
 
 void menuScreen() {
     auto p = ui::page("Recovery");
-    lv_obj_t* t = ui::tiles(p.body);
     static const auto up = [] { menuScreen(); };
     if (installed() && !blocked(checks())) {
-        ui::tile(t, {"Start HarmonyOS", gSystem->name, LV_SYMBOL_PLAY, ui::kAccent, true},
-                 [] { gQuit = true; });
+        ui::hero(p.body, systemIcon(*gSystem), gSystem->name,
+                 std::string("Version ") + gSystem->version, "Start", [] { gQuit = true; });
     }
-    ui::tile(t, {"HarmonyOS", "Switch, install", LV_SYMBOL_DOWNLOAD, ui::kViolet},
-             [] { systemScreen(); });
-    lv_obj_t* wifi = ui::tile(t, {"Wi-Fi", "Not connected", LV_SYMBOL_WIFI, ui::kTeal},
+    lv_obj_t* first = ui::card(p.body);
+    lv_obj_t* wifi = ui::item(first, {ui::kIconWifi, ui::kBlue, "Wi-Fi", "Not connected", ""},
                               [] { wifiScreen(); });
-    ui::tile(t, {"Storage", "Downloads, erase", LV_SYMBOL_DRIVE, ui::kOrange},
-             [] { storageScreen(); });
-    ui::tile(t, {"Factory Reset", "Erase user data", LV_SYMBOL_REFRESH, ui::kDanger}, [] {
+    ui::item(first, {ui::kIconSystem, ui::kViolet, "HarmonyOS", "Switch, install", ""},
+             [] { systemScreen(); });
+
+    lv_obj_t* second = ui::card(p.body);
+    ui::item(second, {ui::kIconDisplay, ui::kGreen, "Display", "", ""},
+             [] { gUp = up; displayScreen(); });
+    ui::item(second, {ui::kIconStorage, ui::kCyan, "Storage", "", ""}, [] { storageScreen(); });
+    ui::item(second, {ui::kIconReset, ui::kOrange, "Factory Reset", "", ""}, [] {
         if (installed()) factoryReset();
         else ui::confirm("Nothing to Reset", "HarmonyOS is not installed.", "OK", [] {});
     });
-    ui::tile(t, {"Display", "Rotation, brightness", LV_SYMBOL_IMAGE, ui::kGreen},
-             [] { gUp = up; displayScreen(); });
-    ui::tile(t, {"Developer", hosnext::adb::enabled() ? "ADB is on" : "ADB is off",
-                 LV_SYMBOL_USB, ui::kSteel},
+
+    lv_obj_t* third = ui::card(p.body);
+    ui::item(third, {ui::kIconCode, ui::kSteel, "Developer Options",
+                     hosnext::adb::enabled() ? "ADB is on" : "ADB is off", ""},
              [] { gUp = up; developerScreen(); });
-    ui::tile(t, {"Logs", "Why it did not start", LV_SYMBOL_LIST, ui::kSteel},
-             [] { logsScreen(); });
-    ui::tile(t, {"This Device", "What it needs", LV_SYMBOL_OK, ui::kGreen},
-             [] { checkScreen(); });
-    ui::tile(t, {"Power", "Restart, turn off", LV_SYMBOL_POWER, ui::kDanger},
+    ui::item(third, {ui::kIconLogs, ui::kYellow, "Logs", "", ""}, [] { logsScreen(); });
+    ui::item(third, {ui::kIconDevice, ui::kGreen, "This Device", "", ""}, [] { checkScreen(); });
+
+    lv_obj_t* last = ui::card(p.body);
+    ui::item(last, {ui::kIconPower, ui::kDanger, "Restart or Power Off", "", ""},
              [] { powerSheet(); });
-    ui::tile(t, {"About", "By techyminati", LV_SYMBOL_EYE_OPEN, ui::kAccent},
+    ui::item(last, {ui::kIconInfo, ui::kBlue, "About", "", ""},
              [] { gUp = up; aboutScreen(); });
     show([wifi] {
         const WifiStatus s = hosnext::wifiStatus();
-        lv_label_set_text(lv_obj_get_child(wifi, -1),
+        lv_label_set_text(lv_obj_get_child(wifi, 0),
                           s.state == "online" ? s.ssid.c_str() : "Not connected");
     });
 }
 
 // ---- the splash ----
 
-// The name in the middle of the screen: the splash, and what hosnext-logo keeps up.
+// The ring of light with the name under it: the splash, and what hosnext-logo keeps up.
 void drawName() {
     lv_obj_t* s = lv_screen_active();
-    lv_obj_set_style_bg_color(s, lv_color_hex(ui::kBackground), 0);
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    ui::background(s);
+    lv_obj_t* ring = ui::ring(s, 148);
+    lv_obj_align(ring, LV_ALIGN_CENTER, 0, -ui::pt(56));
     lv_obj_t* name = ui::label(s, "HosNextGSI", ui::fonts().largeTitle, ui::kText);
-    lv_obj_center(name);
-    lv_obj_t* line = lv_obj_create(s);
-    lv_obj_remove_style_all(line);
-    lv_obj_set_size(line, ui::pt(72), ui::pt(4));
-    lv_obj_set_style_bg_color(line, lv_color_hex(ui::kAccent), 0);
-    lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
-    lv_obj_align_to(line, name, LV_ALIGN_OUT_BOTTOM_LEFT, ui::pt(4), ui::pt(6));
+    lv_obj_align_to(name, ring, LV_ALIGN_OUT_BOTTOM_MID, 0, ui::pt(24));
 }
 
 // What every boot shows: how to get to the menu, and a moment for it.
