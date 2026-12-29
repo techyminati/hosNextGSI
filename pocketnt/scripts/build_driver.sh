@@ -26,6 +26,12 @@ zig c++ -target $cpu-windows-gnu -std=c++20 -O2 -s -fno-exceptions -fno-rtti -sh
     -o build/guest/pntvk$to.dll driver/vulkan/icd_dll.cpp driver/vulkan/icd_client.cpp driver/vulkan/pntvk.def -lgdi32 -lkernel32
 rm -f build/guest/pntvk$to.lib build/guest/pntvk$to.pdb
 echo "[driver] build/guest/pntvk$to.dll"
+# pntsxs.dll, which keeps the assemblies installers share between programs.
+zig c++ -target $cpu-windows-gnu -std=c++20 -O2 -s -fno-exceptions -fno-rtti -shared \
+    -Wall -Wno-unused-parameter -Wno-missing-field-initializers \
+    -o build/guest/pntsxs$to.dll driver/sxs/cache.cpp driver/sxs/pntsxs.rc driver/sxs/pntsxs.def -lole32 -lshlwapi -luser32
+rm -f build/guest/pntsxs$to.lib build/guest/pntsxs$to.pdb
+echo "[driver] build/guest/pntsxs$to.dll"
 }
 build aarch64 "" & a=$!
 build x86_64 64 & b=$!

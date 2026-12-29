@@ -6,7 +6,7 @@ that winGSI runs Windows 11 ARM64 on. It is GPL-3.0, see [`LICENSE`](LICENSE).
 ## Where it comes from
 
 - Upstream: https://github.com/everettjf/PocketNT
-- Commit: `419d72396e590a87f8b17174819b08229bfbbc85`
+- Commit: `1ce653e09a33aff774702164938a1f77b030c81e`
 
 ## What was imported
 

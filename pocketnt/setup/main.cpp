@@ -163,6 +163,7 @@ void parts(Entry& root, const Node& image, const std::string& lang, std::initial
 }
 
 // What 32-bit programs need beside the rest. It is added to a root made without it.
+// The app knows this part by a number (WindowsImage.java), which changes with it: scripts/check_images.py --x86 says the new one.
 void choose_x86(Entry& root, const Node& image, const std::string& lang) {
     const Node* system = at(image, "Windows/SysWOW64");
     if (!system) fail("This edition has no 32-bit part.");
