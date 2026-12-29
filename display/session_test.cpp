@@ -69,6 +69,15 @@ int main() {
     give(peer, "f 4000 3000 16000 64\nd 0 0 4000 3000\n", memory);
     assert(s.receive() && !s.pixels() && s.takeDirty().empty());
 
+    // The memory for sound comes with its line, and is no picture.
+    assert(s.takeSound() == -1);
+    give(peer, "d 0 0 1 1\n", -1);
+    give(peer, "a 1\n", memory);
+    assert(s.receive() && s.next(&line) && line == "a 1");
+    const int sound = s.takeSound();
+    assert(sound >= 0 && s.takeSound() == -1);
+    close(sound);
+
     close(peer);
     assert(!s.receive());
     printf("ok\n");

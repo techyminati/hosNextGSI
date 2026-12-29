@@ -66,7 +66,8 @@ bool Session::open(const std::string& name, uid_t uid) {
 void Session::close() {
     if (mFd >= 0) ::close(mFd);
     if (mMemory >= 0) ::close(mMemory);
-    mFd = mMemory = -1;
+    if (mSound >= 0) ::close(mSound);
+    mFd = mMemory = mSound = -1;
     unmap();
     mIn.clear();
     mLines.clear();
@@ -122,6 +123,12 @@ bool Session::receive() {
         for (size_t end; (end = mIn.find('\n', from)) != std::string::npos; from = end + 1) {
             const std::string line = mIn.substr(from, end - from);
             int x, y, w, h;
+            // What is sent with a descriptor ends what one read gives: it is the last line's.
+            if (line.rfind("a ", 0) == 0 && mMemory >= 0 && end + 1 == mIn.size()) {
+                if (mSound >= 0) ::close(mSound);
+                mSound = mMemory;
+                mMemory = -1;
+            }
             if (line.rfind("f ", 0) == 0) {
                 picture(line);
             } else if (sscanf(line.c_str(), "d %d %d %d %d", &x, &y, &w, &h) == 4) {
@@ -165,6 +172,12 @@ bool Session::next(std::string* line) {
     *line = std::move(mLines.front());
     mLines.pop_front();
     return true;
+}
+
+int Session::takeSound() {
+    const int fd = mSound;
+    mSound = -1;
+    return fd;
 }
 
 Box Session::takeDirty() {

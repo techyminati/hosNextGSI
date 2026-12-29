@@ -46,12 +46,14 @@ public:
     int stride() const { return mStride; }
     // What has changed of it since the last call.
     Box takeDirty();
+    // The memory for sound that came with an "a" line (speaker.h), once; -1 without one.
+    int takeSound();
 
 private:
     void picture(const std::string& line);
     void unmap();
 
-    int mFd = -1, mMemory = -1;
+    int mFd = -1, mMemory = -1, mSound = -1;
     std::string mIn;
     std::deque<std::string> mLines;
     void* mMap = nullptr;
