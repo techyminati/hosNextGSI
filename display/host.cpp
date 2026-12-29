@@ -1,109 +1,228 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-only
+// From Droidmony's native/screen.cc and app/src/main/java/moe/n4tsu/ash/Main.java.
 //
-// hosnext-display: Windows on the phone's own screen, with no Android framework. It does what
-// PocketNT's app does for its desktop (Link.java, Session.java, PanelView.java): it shows the
-// picture of PocketNT's session, gives it touches, keys, a mouse and the battery, and starts its
-// shell. The power key turns the screen off and on.
-//
-// Windows 10 Mobile runs on WinDroid's kernel, a modified PocketNT with the same session
-// (persist.hosnext.system=mobile, which HosNextGSI Recovery sets). It has a shell of its own, takes the
-// fingers themselves, and is drawn in one size only (phone.h). Its sound is played here
-// (speaker.h). The power key, held for three seconds, shuts it down.
+// hosnext-display: HarmonyOS on the phone's own screen, with no Android framework. HarmonyOS'
+// drivers connect to it for memory, pictures, sound and video, and it gives HarmonyOS the screen's
+// touches, the buttons, and a keyboard and a mouse that are plugged in.
 //
 //   hosnext-display                 as init starts it
-//   hosnext-display --print-size    the screen as Windows is to have it, WIDTHxHEIGHT
-//   hosnext-display --print-dpi     and its DPI
+//   hosnext-display --print-size    the screen as HarmonyOS is to have it, WIDTHxHEIGHT
+//   hosnext-display --print-dpi     Android's density
+//   hosnext-display --print-ppi     and the panel's pixels per inch
 //
-// Properties: persist.hosnext.rotation (0, 90, 180 or 270, clockwise), .dpi (96 to 480),
-// .brightness (1 to 100), .screen_timeout (seconds without input until the screen goes off, 0
-// never), .theme (dark or light).
+// Properties: persist.hosnext.system (phone or pc), .rotation (0, 90, 180 or 270, clockwise) and
+// .brightness (1 to 100).
 #define LOG_TAG "hosnext-display"
 
-#include <arpa/inet.h>
-#include <ifaddrs.h>
-#include <net/if.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
 #include <poll.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/signalfd.h>
-#include <sys/system_properties.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
-#include <android-base/file.h>
 #include <android-base/properties.h>
-#include <android-base/strings.h>
 #include <log/log.h>
 
-#include "battery.h"
+#include "buffers.h"
+#include "guestinput.h"
 #include "input.h"
-#include "keys.h"
-#include "phone.h"
+#include "media.h"
 #include "screen.h"
-#include "session.h"
-#include "speaker.h"
-#include "touch.h"
+#include "wire.h"
 
 using android::base::GetIntProperty;
 using android::base::GetProperty;
 using android::base::SetProperty;
 
+namespace hosnext {
 namespace {
 
-constexpr char kSession[] = "hosnext.session";  // pocketnt --session (rootdir/hosnext-boot.sh)
-constexpr uid_t kUid = 2900;                   // its user (rootdir/init.hosnext.rc)
-constexpr int kKeyboardHoldMs = 1000;
-constexpr int kPowerHoldMs = 3000;  // Windows 10 Mobile only: Windows 11 has it in Start
-constexpr int kMouseFinger = 9;
+constexpr uid_t kUid = 2900;        // HarmonyOS' user
+constexpr int kLookMs = 200;        // how often the arena is looked at
+constexpr int kNewDeviceMs = 1200;  // HarmonyOS drops what a device says before it has looked at it
+constexpr int kPowerHoldMs = 10000;
 
-int64_t now() {
+int64_t nanoseconds() {
     timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+    return t.tv_sec * 1000000000LL + t.tv_nsec;
 }
 
-int rotation() {
-    const int r = GetIntProperty("persist.hosnext.rotation", 0);
-    return r == 90 || r == 180 || r == 270 ? r : 0;
+int64_t now() {
+    return nanoseconds() / 1000000;
 }
 
-// As the app sizes Windows on a phone: PanelActivity's density / 1.4.
-int dpi() {
-    const int chosen = GetIntProperty("persist.hosnext.dpi", 0);
-    if (chosen >= 96 && chosen <= 480) return chosen;
-    const int density = GetIntProperty("ro.sf.lcd_density", 420);
-    return std::clamp(density * 96 / 224, 96, 480);
+bool pc() {
+    return GetProperty("persist.hosnext.system", "") == "pc";
 }
 
-hosnext::screen::Mode windowsSize(hosnext::screen::Mode m) {
-    if (rotation() % 180) std::swap(m.width, m.height);
-    return m;
+int density() {
+    return GetIntProperty("ro.sf.lcd_density", 420);
 }
 
-// The network interface that is in use, Wi-Fi's first, and all addresses in one text; both empty
-// without one.
-void network(std::string* interface, std::string* addresses) {
-    ifaddrs* all = nullptr;
-    if (getifaddrs(&all) != 0) return;
-    for (const ifaddrs* i = all; i; i = i->ifa_next) {
-        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || (i->ifa_flags & IFF_LOOPBACK) ||
-            !(i->ifa_flags & IFF_RUNNING)) {
+// How the picture lies on the panel. A computer's screen is wider than high.
+Viewport viewport(const screen::Mode& m) {
+    const int chosen = GetIntProperty("persist.hosnext.rotation", -1);
+    Viewport v;
+    v.fit(m.width, m.height, chosen >= 0 ? chosen : pc() && m.height > m.width ? 90 : 0);
+    return v;
+}
+
+// What the connections' threads share.
+struct Shared {
+    Buffers buffers;
+    Viewport view;
+    int hz = 60;
+    std::atomic<bool> off = false;  // HarmonyOS has switched its screen off
+    std::atomic<bool> pictured = false;
+    std::mutex lock;  // of the socket of the display driver
+    int compositor = -1;
+
+    void tell(u32 type, u64 seq, int flags = MSG_NOSIGNAL) {
+        std::lock_guard guard(lock);
+        if (compositor < 0) return;
+        DMsg m;
+        memset(&m, 0, D_HEAD);
+        m.type = type;
+        m.seq = seq;
+        sendMessage(compositor, m, D_HEAD, -1, flags);
+    }
+} gShared;
+
+void show(DMsg& m, const int* fds, int count) {
+    // The picture goes to Android only when the GPU has finished it: with the fence alone the panel
+    // showed pictures that were still being drawn.
+    for (int i = 0; i < count; i++) {
+        pollfd p{fds[i], POLLIN, 0};
+        poll(&p, 1, 1000);
+    }
+    const u64 seq = m.seq;
+    screen::show(m, gShared.buffers, [seq] { gShared.tell(D_DONE, seq); });
+    if (!gShared.pictured.exchange(true)) {
+        SetProperty("service.bootanim.exit", "1");
+        SetProperty("hosnext.boot.ok", "harmony");  // init may count the boot
+        ALOGI("HarmonyOS is on the screen, %u layers", m.n);
+    }
+}
+
+// One connection of HarmonyOS' drivers, on a thread of its own.
+void serve(int s) {
+    DMsg m;
+    std::unique_ptr<Sound> sound;
+    constexpr int kFiles = D_MAXL + 1;
+    int fds[kFiles];
+    for (bool over = false; !over;) {
+        const int n = receiveMessage(s, &m, fds, kFiles);
+        if (n < 0) break;
+        switch (m.type) {
+        case D_ALLOC: gShared.buffers.allocate(s, m); break;
+        case D_PLAIN: Buffers::plain(s, m); break;
+        case D_FREE: gShared.buffers.free(m.seq); break;
+        case D_SHOW: show(m, fds, n); break;
+        case D_POWER:
+            gShared.off = m.n != 0;
+            screen::power(m.n == 0);
+            ALOGI("HarmonyOS' screen: %s", m.n ? "off" : "on");
+            break;
+        case D_LIGHT: screen::brightness(float(m.n) / 255.f); break;
+        case D_AUDIO:
+        case D_MIC:
+            sound.reset();
+            sound = Sound::open(s, m);
+            break;
+        case D_VIDEO:
+            serveVideo(s, m, n ? fds[0] : -1);
+            over = true;
+            break;
+        case D_VIBRATOR:
+            serveVibrator(s);
+            over = true;
+            break;
+        case D_CAMERA: over = true; break;  // there is no camera yet
+        case D_DISPLAY: {
+            m.type = D_HELLO;
+            m.w = gShared.view.width;
+            m.h = gShared.view.height;
+            m.hz = gShared.hz;
+            m.dpi = density();
+            sendMessage(s, m, D_HEAD);
+            setpriority(PRIO_PROCESS, 0, -8);
+            std::lock_guard guard(gShared.lock);
+            gShared.compositor = s;
+            ALOGI("display driver connected: %dx%d %d Hz", m.w, m.h, m.hz);
+            break;
+        }
+        }
+        for (int i = 0; i < n; i++) close(fds[i]);
+    }
+    {
+        std::lock_guard guard(gShared.lock);
+        if (gShared.compositor == s) {
+            // HarmonyOS has ended, maybe in the dark and while it buzzed.
+            gShared.compositor = -1;
+            gShared.off = false;
+            screen::power(true);
+            stopVibrator();
+        }
+    }
+    close(s);
+}
+
+void accepts(int listener) {
+    for (;;) {
+        const int s = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+        if (s < 0) {
+            if (errno == EINTR || errno == ECONNABORTED) continue;
+            if (errno == EMFILE || errno == ENFILE) {
+                usleep(10000);
+                continue;
+            }
+            break;  // shut down: there is a new run
+        }
+        ucred who{};
+        socklen_t length = sizeof who;
+        if (getsockopt(s, SOL_SOCKET, SO_PEERCRED, &who, &length) ||
+            (who.uid != kUid && who.uid != 0)) {
+            close(s);
             continue;
         }
-        char text[INET_ADDRSTRLEN] = "";
-        inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(i->ifa_addr)->sin_addr, text,
-                  sizeof text);
-        *addresses += std::string(i->ifa_name) + "=" + text + " ";
-        if (interface->empty() || !strncmp(i->ifa_name, "wlan", 4)) *interface = i->ifa_name;
+        std::thread(serve, s).detach();
     }
-    freeifaddrs(all);
+    close(listener);
+}
+
+// The address the runtime makes of MSHDISP, with the number of this run of HarmonyOS in it.
+int listenFor(const char* digits) {
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    const int name = snprintf(a.sun_path + 1, sizeof a.sun_path - 1, "m%.8s%s", digits, MSHDISP);
+    const int s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    if (bind(s, reinterpret_cast<sockaddr*>(&a),
+             socklen_t(offsetof(sockaddr_un, sun_path) + 1 + name)) ||
+        listen(s, 64)) {
+        ALOGE("listen: %s", strerror(errno));
+        close(s);
+        return -1;
+    }
+    return s;
 }
 
 class Host {
@@ -111,362 +230,268 @@ public:
     int run();
 
 private:
-    void connect();
-    void line(const std::string& l);
-    void finger(int id, bool down, float u, float v);
+    // Touches, the buttons, a keyboard, a mouse: event0 to event3.
+    static constexpr int kTouch = 0, kButtons = 1, kKeyboard = 2, kMouse = 3, kDevices = 4;
+
+    void look();  // for a new run of HarmonyOS
+    void forget();
     void key(int code, bool down);
     void mouse(int dx, int dy, int buttons, int wheel, int sideways);
-    void setPower(bool on);
-    void activity() { mActive = now(); }
-    void battery();
-    void phone();  // what Windows 10 Mobile is told
-    void show(bool seen);  // the size Windows is to have; it draws nothing while nobody sees it
-    void fingers(const std::string& line) { if (!line.empty()) mSession.send(line); }
-    int wait();  // until something is due, in milliseconds
+    void devices(bool keyboard, bool mouse);
+    void open(int n);
+    void plug(int n, bool yes);
+    void send(int n, const std::vector<Triple>& events);  // to /dev/input/eventN
+    void write(int n, const std::vector<GuestEvent>& packet);
+    void flush();  // what waited for a new device
+    int wait() const;
 
-    hosnext::Session mSession;
-    std::unique_ptr<hosnext::Touch> mTouch;
-    std::unique_ptr<hosnext::Input> mInput;
-    hosnext::screen::Mode mSize;
-    bool mOn = true, mAwake = false, mPictured = false;
-    int mTimeout = 0;         // ms
-    int64_t mActive = 0, mRetry = 0, mBatteryAt = 0;
-    int mBattery = -1;
-    int mX = 0, mY = 0;       // the mouse
+    std::string mRoot;  // HarmonyOS' "/"
+    int mPipes[kDevices] = {-1, -1, -1, -1};
+    int64_t mReady[kDevices] = {};
+    std::vector<std::vector<GuestEvent>> mWaiting[kDevices];
+    bool mKeyboard = false, mMouse = false;  // plugged into the phone
+    std::unique_ptr<Input> mInput;
+    GuestTouch mFingers;
+    std::set<int> mHeld;  // of the keyboard
     int mButtons = 0;
-    bool mPointer = false;
-    hosnext::Box mClip;
-    int64_t mVolumeUp = 0;    // since when it is held, 0: it is not, or has done its work
-    // Windows 10 Mobile's.
-    bool mMobile = false;
-    hosnext::Fingers mFingers;
-    hosnext::Speaker mSpeaker;
-    int64_t mPower = 0;       // as mVolumeUp
-    bool mPowerDown = false;
-    std::string mBatteryLine, mZone, mAddresses = "?";
-    int mChange = 0;
+    uint64_t mMagic = 0;  // of HarmonyOS' run
+    int mListener = -1;
+    int64_t mPower = 0;  // since when the power key is held, 0: it is not
 };
 
-void Host::connect() {
-    if (mSession.fd() >= 0 || now() < mRetry) return;
-    mRetry = now() + 200;
-    if (!mSession.open(kSession, kUid)) return;
-    ALOGI("connected to the session");
-    mBattery = -1, mBatteryAt = 0;
-    mClip = {};
-    mButtons = 0;
-    SetProperty("hosnext.bye", "");
-    mMobile = GetProperty("persist.hosnext.system", "") == "mobile";
-    hosnext::screen::keepShape(mMobile);
-    mSize = mMobile ? hosnext::screen::Mode{hosnext::kPhoneWidth, hosnext::kPhoneHeight}
-                    : windowsSize(hosnext::screen::size());
-    mX = mSize.width / 2, mY = mSize.height / 2;
-    show(mOn);
-    if (mMobile) {
-        mFingers = {};
-        mBatteryLine = mZone = "", mAddresses = "?";
-        return;  // it starts its shell itself
+void Host::look() {
+    uint64_t magic = 0;
+    const int arena =
+            ::open((mRoot + "/../run/arena").c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (arena < 0) return;
+    const bool read = pread(arena, &magic, sizeof magic, 0) == sizeof magic;
+    close(arena);
+    if (!read || !magic || magic == mMagic) return;
+    forget();
+    char digits[17];
+    snprintf(digits, sizeof digits, "%016" PRIx64, magic);
+    mListener = listenFor(digits);
+    if (mListener < 0) return;  // try again
+    mMagic = magic;
+    std::thread(accepts, mListener).detach();
+    open(kTouch);
+    open(kButtons);
+    devices(mKeyboard, mMouse);
+    SetProperty("hosnext.display", digits);  // hosnext-boot goes on
+}
+
+// Nobody of the last run will ask for anything again. Its last picture stays until the new one.
+void Host::forget() {
+    if (!mMagic) return;
+    mMagic = 0;
+    if (mListener >= 0) shutdown(mListener, SHUT_RDWR);  // its thread closes it
+    mListener = -1;
+    plug(kKeyboard, false);
+    plug(kMouse, false);
+    for (int n : {kTouch, kButtons}) {
+        if (mPipes[n] >= 0) close(mPipes[n]);
+        mPipes[n] = -1;
     }
-    // The shell is started once for each session, though this may have started again since.
-    const std::string pid = GetProperty("init.svc_debug_pid.hosnext-kernel", "");
-    if (!pid.empty() && GetProperty("hosnext.shell", "") == pid) return;
-    const std::string theme = GetProperty("persist.hosnext.theme", "") == "dark" ? "dark" : "light";
-    mSession.send("r\tpntshell.exe\tedge\t0\t" + theme);
-    SetProperty("hosnext.shell", pid);
+    mFingers = {};
+    stopVibrator();
+    screen::forget(gShared.buffers);
+    gShared.buffers.forget();
+    gShared.off = false;
+    gShared.pictured = false;
+    screen::power(true);
 }
 
-void Host::show(bool seen) {
-    mSession.send(seen ? "z " + std::to_string(mSize.width) + " " + std::to_string(mSize.height)
-                       : "z 0 0");
-    if (seen) mSession.send("f");
+void Host::open(int n) {
+    const std::string path = mRoot + "/dev/input/event" + std::to_string(n);
+    mPipes[n] = ::open(path.c_str(), O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (mPipes[n] < 0) ALOGW("%s: %s", path.c_str(), strerror(errno));
 }
 
-void Host::line(const std::string& l) {
-    int a = 0, b = 0, c = 0, d = 0;
-    if (mMobile) {
-        // The other lines are of the camera, Wi-Fi's list, colours, and a desktop's.
-        if (sscanf(l.c_str(), "x %d", &a) != 1) return;
-        ALOGI("Windows has ended, %s", a ? "to start again" : "and is shut down");
-        // It says the same of a restart that is asked for and of the end of a process that it
-        // cannot do without: hosnext-watch counts these, but allows more of them.
-        SetProperty("hosnext.bye", a ? "again" : "shutdown");
+void Host::write(int n, const std::vector<GuestEvent>& p) {
+    if (::write(mPipes[n], p.data(), p.size() * sizeof p[0]) < 0) {
+        ALOGW("event%d: %s", n, strerror(errno));
+    }
+}
+
+void Host::send(int n, const std::vector<Triple>& events) {
+    if (mPipes[n] < 0 || events.empty()) return;
+    std::vector<GuestEvent> p = packet(events, nanoseconds());
+    if (now() < mReady[n]) mWaiting[n].push_back(std::move(p));
+    else write(n, p);
+}
+
+void Host::flush() {
+    for (int n = 0; n < kDevices; n++) {
+        if (now() < mReady[n]) continue;
+        for (const auto& p : mWaiting[n]) write(n, p);
+        mWaiting[n].clear();
+    }
+}
+
+void Host::plug(int n, bool yes) {
+    if (yes == (mPipes[n] >= 0)) return;
+    mWaiting[n].clear();
+    if (n == kKeyboard) mHeld.clear();
+    else mButtons = 0;
+    if (!yes) {
+        close(mPipes[n]);
+        mPipes[n] = -1;
+        removeDevice(mRoot, n);
         return;
     }
-    if (sscanf(l.c_str(), "g %d", &a) == 1) {
-        mTouch->kind(a);
-    } else if (sscanf(l.c_str(), "k %d %d %d %d", &a, &b, &c, &d) == 4) {
-        mClip = {a, b, c, d};
-    } else if (sscanf(l.c_str(), "c %d %d", &a, &b) == 2) {
-        // Where a program or a finger has put it: the mouse goes on from there.
-        mX = a, mY = b;
-        if (mPointer) hosnext::screen::pointer(true, mX, mY, mSession.width(), mSession.height());
-    } else if (sscanf(l.c_str(), "y %d", &a) == 1) {
-        mAwake = a != 0;
-        activity();
-    } else if (sscanf(l.c_str(), "x %d", &a) == 1) {
-        ALOGI("Windows has ended, %s", a ? "to start again" : "and is shut down");
-        SetProperty("hosnext.bye", a ? "restart" : "shutdown");  // hosnext-watch
-    } else if (l.rfind("s ", 0) == 0) {
-        ALOGI("not here, there is no Android to do it: %s", l.substr(2, l.find(' ', 2) - 2).c_str());
+    const bool made =
+            n == kKeyboard
+                    ? makeDevice(mRoot, n, "msh keyboard",
+                                 "PROP=0\nEV=100003\nKEY=1ffffffffffffff ffffffffffffffff "
+                                 "ffffffffffffffff fffffffffffffffe\n",
+                                 kUid)
+                    : makeDevice(mRoot, n, "msh mouse",
+                                 "PROP=0\nEV=7\nKEY=1f0000 0 0 0 0\nREL=1943\n", kUid);
+    if (!made) {
+        ALOGW("event%d: cannot make it: %s", n, strerror(errno));
+        return;
     }
+    open(n);
+    mReady[n] = now() + kNewDeviceMs;
 }
 
-void Host::finger(int id, bool down, float u, float v) {
-    activity();
-    if (!mOn) return;
-    if (mPointer) {
-        mPointer = false;
-        hosnext::screen::pointer(false, 0, 0, mSize.width, mSize.height);
-    }
-    int x, y;
-    const bool pictured = mSession.pixels() != nullptr;
-    hosnext::screen::toPicture(u, v, pictured ? mSession.width() : mSize.width,
-                              pictured ? mSession.height() : mSize.height, &x, &y);
-    if (mMobile) {
-        fingers(mFingers.set(id, down, x, y, now()));
-    } else if (!down) {
-        mTouch->up(id, now());
-    } else {
-        // down() leaves one that is down already alone.
-        mTouch->down(id, x, y, now());
-        mTouch->move(id, x, y);
-    }
+void Host::devices(bool keyboard, bool mouse) {
+    mKeyboard = keyboard;
+    mMouse = mouse;
+    if (!mMagic) return;  // no HarmonyOS to have them yet
+    plug(kKeyboard, keyboard);
+    plug(kMouse, mouse);
 }
 
 void Host::key(int code, bool down) {
-    activity();
-    if (code == KEY_POWER) {
-        if (down && mPowerDown) return;  // a key that repeats
-        mPowerDown = down;
-        if (down) setPower(!mOn);
-        mPower = down && mMobile ? now() : 0;
+    if (code == KEY_WAKEUP) code = KEY_POWER;
+    // What these do, and whether the screen goes off or on, is HarmonyOS' to say.
+    if (code == KEY_POWER || code == KEY_MUTE || code == KEY_VOLUMEDOWN || code == KEY_VOLUMEUP) {
+        if (code == KEY_POWER) mPower = !down ? 0 : mPower ? mPower : now();
+        send(kButtons, {{EV_KEY, code, down}});
         return;
     }
-    if (code == KEY_WAKEUP) {
-        if (down) setPower(true);
-        return;
+    // A key that repeats is not told again: HarmonyOS repeats it itself.
+    if (down ? mHeld.insert(code).second : mHeld.erase(code) > 0) {
+        send(kKeyboard, {{EV_KEY, code, down}});
     }
-    // Held, Volume Up brings Windows' own on-screen keyboard: a phone has no other.
-    if (code == KEY_VOLUMEUP && mOn && !mMobile) {
-        if (down) {
-            if (!mVolumeUp) mVolumeUp = now();
-        } else if (mVolumeUp > 0) {
-            mSession.send("k 175 1");
-            mSession.send("k 175 0");
-            mVolumeUp = 0;
-        } else {
-            mVolumeUp = 0;
-        }
-        return;
-    }
-    const int vk = hosnext::virtualKey(code);
-    if (!vk) return;
-    if (!mOn && down) {
-        // The volume keys work in the dark, a keyboard's turn the screen on.
-        if (code != KEY_VOLUMEUP && code != KEY_VOLUMEDOWN) setPower(true);
-    }
-    mSession.send("k " + std::to_string(vk) + (down ? " 1" : " 0"));
 }
 
 void Host::mouse(int dx, int dy, int buttons, int wheel, int sideways) {
-    activity();
-    if (!mOn) {
-        if (buttons) setPower(true);
-        return;
+    std::vector<Triple> events;
+    gShared.view.motion(&dx, &dy);
+    if (dx) events.push_back({EV_REL, REL_X, dx});
+    if (dy) events.push_back({EV_REL, REL_Y, dy});
+    if (wheel) {
+        events.push_back({EV_REL, REL_WHEEL, wheel});
+        events.push_back({EV_REL, REL_WHEEL_HI_RES, wheel * 120});
     }
-    if (!mSession.pixels()) return;
-    const int width = mSession.width(), height = mSession.height();
-    hosnext::Box in = mClip.within(width, height);
-    if (in.empty()) in = {0, 0, width, height};
-    // As fast at every DPI.
-    const float speed = mMobile ? 2.f : std::max(1.f, dpi() / 96.f);
-    mX = std::clamp(mX + int(float(dx) * speed), in.left, in.right - 1);
-    mY = std::clamp(mY + int(float(dy) * speed), in.top, in.bottom - 1);
-    if (mMobile) {
-        // A phone's Windows has no mouse: the left button is a finger.
-        if ((buttons | mButtons) & 1) {
-            fingers(mFingers.set(kMouseFinger, buttons & 1, mX, mY, now()));
+    if (sideways) {
+        events.push_back({EV_REL, REL_HWHEEL, sideways});
+        events.push_back({EV_REL, REL_HWHEEL_HI_RES, sideways * 120});
+    }
+    for (int i = 0; i < 3; i++) {
+        if ((buttons ^ mButtons) >> i & 1) {
+            events.push_back({EV_KEY, BTN_LEFT + i, buttons >> i & 1});
         }
-        mButtons = buttons;
-        mPointer = true;
-        hosnext::screen::pointer(true, mX, mY, width, height);
-        return;
     }
-    if (dx || dy || buttons != mButtons) {
-        char s[96];
-        snprintf(s, sizeof s, "m %d %d %d %d %d", mX, mY, buttons, dx, dy);
-        mSession.send(s);
-        mButtons = buttons;
-    }
-    if (wheel) mSession.send("w " + std::to_string(wheel * 120));
-    if (sideways) mSession.send("h " + std::to_string(sideways * 120));
-    mPointer = true;
-    hosnext::screen::pointer(true, mX, mY, width, height);
+    mButtons = buttons;
+    send(kMouse, events);
 }
 
-void Host::setPower(bool on) {
-    if (on == mOn) return;
-    mOn = on;
-    activity();
-    if (mMobile) fingers(mFingers.cancel(now()));
-    else mTouch->cancel();
-    if (!on) show(false);
-    hosnext::screen::power(on);
-    if (on) show(true);
-    SetProperty("hosnext.screen", on ? "1" : "0");
-    ALOGI("screen %s", on ? "on" : "off");
-}
-
-void Host::battery() {
-    if (now() < mBatteryAt || mSession.fd() < 0) return;
-    mBatteryAt = now() + 15000;
-    const std::string dir = "/sys/class/power_supply/battery/";
-    std::string capacity, status, online;
-    android::base::ReadFileToString(dir + "capacity", &capacity);
-    android::base::ReadFileToString(dir + "status", &status);
-    android::base::ReadFileToString("/sys/class/power_supply/usb/online", &online);
-    capacity = android::base::Trim(capacity);
-    status = android::base::Trim(status);
-    const int percent = capacity.empty() ? -1 : atoi(capacity.c_str());
-    if (mMobile) {
-        const std::string l = hosnext::batteryLine(percent, status, atoi(online.c_str()) > 0);
-        if (l != mBatteryLine) mSession.send(l);
-        mBatteryLine = l;
-        phone();
-        return;
-    }
-    const int state = hosnext::batteryState(percent, status, atoi(online.c_str()) > 0);
-    if (state == mBattery) return;
-    mBattery = state;
-    mSession.send("B " + std::to_string(state));
-}
-
-void Host::phone() {
-    std::string interface, addresses;
-    network(&interface, &addresses);
-    if (addresses != mAddresses) mSession.send(hosnext::networkLine(interface, ++mChange));
-    mAddresses = addresses;
-    const std::string zone = GetProperty("persist.sys.timezone", "");
-    if (!zone.empty() && zone != mZone) mSession.send("Z " + zone);
-    mZone = zone;
-    // Wi-Fi may have come up only now: sooner than the battery asks for.
-    mBatteryAt = std::min(mBatteryAt, now() + 5000);
-}
-
-int Host::wait() {
+int Host::wait() const {
     const int64_t t = now();
-    int64_t due = mSession.fd() < 0 ? mRetry : mBatteryAt;
-    if (const int left = mTouch->tick(t); left >= 0) due = std::min(due, t + left);
-    if (mVolumeUp > 0) due = std::min(due, mVolumeUp + kKeyboardHoldMs);
-    if (mPower > 0) due = std::min(due, mPower + kPowerHoldMs);
-    if (mOn && mTimeout && !mAwake && mPictured) due = std::min(due, mActive + mTimeout);
-    return int(std::clamp<int64_t>(due - t, 0, 15000));
+    int64_t due = t + kLookMs;
+    for (int n = 0; n < kDevices; n++) {
+        if (!mWaiting[n].empty()) due = std::min(due, mReady[n]);
+    }
+    if (mPower) due = std::min(due, mPower + kPowerHoldMs);
+    return int(std::max<int64_t>(due - t, 0));
 }
 
 int Host::run() {
-    // Blocked before binder's threads start: the loop takes them, and leaves the panel on.
+    // Blocked before any thread starts: the loop takes them, and leaves the panel on.
     sigset_t ends;
     sigemptyset(&ends);
     sigaddset(&ends, SIGTERM);
     sigaddset(&ends, SIGINT);
     sigprocmask(SIG_BLOCK, &ends, nullptr);
     const int signals = signalfd(-1, &ends, SFD_CLOEXEC);
+    signal(SIGPIPE, SIG_IGN);
 
-    if (!hosnext::screen::open(rotation())) {
+    mRoot = std::string("/data/hosnext/") + (pc() ? "pc" : "phone") + "/root";
+    screen::Mode mode;
+    if (!screen::mode(&mode)) {
+        ALOGE("there is no screen");
+        return 1;
+    }
+    gShared.view = viewport(mode);
+    gShared.hz = mode.hz > 0 ? mode.hz : 60;
+    if (!screen::open(gShared.view)) {
         ALOGE("cannot set up the screen");
         return 1;
     }
-    mSize = windowsSize(hosnext::screen::size());
-    mX = mSize.width / 2, mY = mSize.height / 2;
-    mTimeout = std::clamp(GetIntProperty("persist.hosnext.screen_timeout", 300), 0, 86400) * 1000;
-    hosnext::screen::power(true);
-    hosnext::screen::brightness(
+    screen::power(true);
+    screen::brightness(
             float(std::clamp(GetIntProperty("persist.hosnext.brightness", 60), 1, 100)) / 100.f);
-    SetProperty("hosnext.screen", "1");
-    activity();
+    // A beat that finds no room is dropped, nothing may wait behind it.
+    screen::beats([](int64_t t) {
+        if (!gShared.off) gShared.tell(D_VSYNC, u64(t), MSG_DONTWAIT | MSG_NOSIGNAL);
+    });
 
-    const int d = dpi();
-    mTouch = std::make_unique<hosnext::Touch>(std::max(6, d / 12), std::max(20, d / 2),
-                                             [this](const std::string& s) { mSession.send(s); });
-    mInput = std::make_unique<hosnext::Input>(hosnext::InputEvents{
-            [this](int id, bool down, float u, float v) { finger(id, down, u, v); },
+    mInput = std::make_unique<Input>(InputEvents{
+            [this](int id, bool down, float u, float v) {
+                int x, y;
+                gShared.view.touch(u, v, &x, &y);
+                // A finger that lands on a dark screen is none.
+                mFingers.set(id, down && !gShared.off, x, y);
+            },
             [this] {
-                if (mMobile) fingers(mFingers.cancel(now()));
-                else mTouch->cancel();
+                mFingers.liftAll();
+                send(kTouch, mFingers.take());
             },
             [this](int code, bool down) { key(code, down); },
-            [this](int dx, int dy, int b, int w, int h) { mouse(dx, dy, b, w, h); }});
+            [this](int dx, int dy, int b, int w, int h) { mouse(dx, dy, b, w, h); },
+            [this] { send(kTouch, mFingers.take()); },
+            [this](bool keyboard, bool mouse) { devices(keyboard, mouse); }});
     mInput->start();
 
     std::vector<pollfd> fds;
     for (;;) {
-        connect();
-        battery();
-        fds.assign({{signals, POLLIN, 0}, {mSession.fd(), POLLIN, 0}});
+        look();
+        fds.assign({{signals, POLLIN, 0}});
         mInput->poll(&fds);
         if (::poll(fds.data(), fds.size(), wait()) < 0) continue;
         if (fds[0].revents) {
-            hosnext::screen::power(true);  // never left dark with nobody to say otherwise
-            return 0;
+            screen::power(true);  // never left dark with nobody to say otherwise
+            _exit(0);             // the other threads are still at work
         }
-        // Input first: what it leads to is then in the picture sooner.
-        mInput->handle(fds.data() + 2, fds.size() - 2);
-        if (fds[1].revents) {
-            const bool open = mSession.receive();
-            for (std::string l; mSession.next(&l);) line(l);
-            if (const int sound = mSession.takeSound(); sound >= 0) mSpeaker.open(sound);
-            const hosnext::Box dirty = mSession.takeDirty();
-            if (mOn && mSession.pixels() && !dirty.empty()) {
-                hosnext::screen::draw(mSession.pixels(), mSession.width(), mSession.height(),
-                                     mSession.stride(), dirty);
-                if (!mPictured) {
-                    mPictured = true;
-                    activity();
-                    SetProperty("service.bootanim.exit", "1");
-                    SetProperty("hosnext.boot.ok", "windows");  // init may count the boot
-                    ALOGI("Windows is on the screen, %dx%d", mSession.width(), mSession.height());
-                }
-            }
-            if (!open) {
-                ALOGI("the session closed the connection");
-                mSession.close();
-                mSpeaker.close();
-                mTouch->cancel();
-                mFingers = {};
-                mAwake = false;
-                mPictured = false;  // the screen stays on until there is a new picture
-                activity();
-                mRetry = now() + 200;
-                setPower(true);
-            }
-        }
-        const int64_t t = now();
-        if (mVolumeUp > 0 && t - mVolumeUp >= kKeyboardHoldMs) {
-            mVolumeUp = -1;
-            mSession.send("r\tosk.exe");
-        }
-        if (mPower > 0 && t - mPower >= kPowerHoldMs) {
+        mInput->handle(fds.data() + 1, fds.size() - 1);
+        flush();
+        if (mPower && now() - mPower >= kPowerHoldMs) {
             mPower = 0;
-            ALOGI("the power key is held: Windows shuts down");
-            setPower(true);
-            mSession.send("X");
+            ALOGI("the power key is held: restarting");
+            SetProperty("sys.powerctl", "reboot");
         }
-        if (mOn && mTimeout && !mAwake && mPictured && t - mActive >= mTimeout) setPower(false);
     }
 }
 
 }  // namespace
+}  // namespace hosnext
 
 int main(int argc, char** argv) {
-    if (argc == 2 && !strcmp(argv[1], "--print-size")) {
-        hosnext::screen::Mode m;
-        if (!hosnext::screen::mode(&m)) return 1;
-        m = windowsSize(m);
-        printf("%dx%d\n", m.width, m.height);
+    using namespace hosnext;
+    if (argc == 2 && !strcmp(argv[1], "--print-dpi")) {
+        printf("%d\n", density());
         return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "--print-dpi")) {
-        printf("%d\n", dpi());
+    const bool size = argc == 2 && !strcmp(argv[1], "--print-size");
+    if (size || (argc == 2 && !strcmp(argv[1], "--print-ppi"))) {
+        screen::Mode m;
+        if (!screen::mode(&m)) return 1;
+        const Viewport v = viewport(m);
+        if (size) printf("%dx%d\n", v.width, v.height);
+        else printf("%d\n", m.ppi > 0 ? m.ppi : density());
         return 0;
     }
     return Host().run();
