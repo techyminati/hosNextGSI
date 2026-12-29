@@ -5,6 +5,11 @@
 // picture of PocketNT's session, gives it touches, keys, a mouse and the battery, and starts its
 // shell. The power key turns the screen off and on.
 //
+// Windows 10 Mobile runs on WinDroid's kernel, a modified PocketNT with the same session
+// (persist.wingsi.system=mobile, which winGSI Recovery sets). It has a shell of its own, takes the
+// fingers themselves, and is drawn in one size only (phone.h). Its sound is played here
+// (speaker.h). The power key, held for three seconds, shuts it down.
+//
 //   wingsi-display                 as init starts it
 //   wingsi-display --print-size    the screen as Windows is to have it, WIDTHxHEIGHT
 //   wingsi-display --print-dpi     and its DPI
@@ -14,6 +19,9 @@
 // never), .theme (dark or light).
 #define LOG_TAG "wingsi-display"
 
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -37,8 +45,10 @@
 #include "battery.h"
 #include "input.h"
 #include "keys.h"
+#include "phone.h"
 #include "screen.h"
 #include "session.h"
+#include "speaker.h"
 #include "touch.h"
 
 using android::base::GetIntProperty;
@@ -50,6 +60,8 @@ namespace {
 constexpr char kSession[] = "wingsi.session";  // pocketnt --session (rootdir/wingsi-boot.sh)
 constexpr uid_t kUid = 2900;                   // its user (rootdir/init.wingsi.rc)
 constexpr int kKeyboardHoldMs = 1000;
+constexpr int kPowerHoldMs = 3000;  // Windows 10 Mobile only: Windows 11 has it in Start
+constexpr int kMouseFinger = 9;
 
 int64_t now() {
     timespec t;
@@ -75,6 +87,25 @@ wingsi::screen::Mode windowsSize(wingsi::screen::Mode m) {
     return m;
 }
 
+// The network interface that is in use, Wi-Fi's first, and all addresses in one text; both empty
+// without one.
+void network(std::string* interface, std::string* addresses) {
+    ifaddrs* all = nullptr;
+    if (getifaddrs(&all) != 0) return;
+    for (const ifaddrs* i = all; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || (i->ifa_flags & IFF_LOOPBACK) ||
+            !(i->ifa_flags & IFF_RUNNING)) {
+            continue;
+        }
+        char text[INET_ADDRSTRLEN] = "";
+        inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(i->ifa_addr)->sin_addr, text,
+                  sizeof text);
+        *addresses += std::string(i->ifa_name) + "=" + text + " ";
+        if (interface->empty() || !strncmp(i->ifa_name, "wlan", 4)) *interface = i->ifa_name;
+    }
+    freeifaddrs(all);
+}
+
 class Host {
 public:
     int run();
@@ -88,6 +119,9 @@ private:
     void setPower(bool on);
     void activity() { mActive = now(); }
     void battery();
+    void phone();  // what Windows 10 Mobile is told
+    void show(bool seen);  // the size Windows is to have; it draws nothing while nobody sees it
+    void fingers(const std::string& line) { if (!line.empty()) mSession.send(line); }
     int wait();  // until something is due, in milliseconds
 
     wingsi::Session mSession;
@@ -103,6 +137,13 @@ private:
     bool mPointer = false;
     wingsi::Box mClip;
     int64_t mVolumeUp = 0;    // since when it is held, 0: it is not, or has done its work
+    // Windows 10 Mobile's.
+    bool mMobile = false;
+    wingsi::Fingers mFingers;
+    wingsi::Speaker mSpeaker;
+    int64_t mPower = 0;       // as mVolumeUp
+    std::string mBatteryLine, mZone, mAddresses = "?";
+    int mChange = 0;
 };
 
 void Host::connect() {
@@ -114,9 +155,17 @@ void Host::connect() {
     mClip = {};
     mButtons = 0;
     SetProperty("wingsi.bye", "");
-    mSession.send(mOn ? "z " + std::to_string(mSize.width) + " " + std::to_string(mSize.height)
-                      : "z 0 0");
-    mSession.send("f");
+    mMobile = GetProperty("persist.wingsi.system", "") == "mobile";
+    wingsi::screen::keepShape(mMobile);
+    mSize = mMobile ? wingsi::screen::Mode{wingsi::kPhoneWidth, wingsi::kPhoneHeight}
+                    : windowsSize(wingsi::screen::size());
+    mX = mSize.width / 2, mY = mSize.height / 2;
+    show(mOn);
+    if (mMobile) {
+        mFingers = {};
+        mBatteryLine = mZone = "", mAddresses = "?";
+        return;  // it starts its shell itself
+    }
     // The shell is started once for each session, though this may have started again since.
     const std::string pid = GetProperty("init.svc_debug_pid.wingsi-kernel", "");
     if (!pid.empty() && GetProperty("wingsi.shell", "") == pid) return;
@@ -125,8 +174,23 @@ void Host::connect() {
     SetProperty("wingsi.shell", pid);
 }
 
+void Host::show(bool seen) {
+    mSession.send(seen ? "z " + std::to_string(mSize.width) + " " + std::to_string(mSize.height)
+                       : "z 0 0");
+    if (seen) mSession.send("f");
+}
+
 void Host::line(const std::string& l) {
     int a = 0, b = 0, c = 0, d = 0;
+    if (mMobile) {
+        // The other lines are of the camera, Wi-Fi's list, colours, and a desktop's.
+        if (sscanf(l.c_str(), "x %d", &a) != 1) return;
+        ALOGI("Windows has ended, %s", a ? "to start again" : "and is shut down");
+        // It says the same of a restart that is asked for and of the end of a process that it
+        // cannot do without: wingsi-watch counts these, but allows more of them.
+        SetProperty("wingsi.bye", a ? "again" : "shutdown");
+        return;
+    }
     if (sscanf(l.c_str(), "g %d", &a) == 1) {
         mTouch->kind(a);
     } else if (sscanf(l.c_str(), "k %d %d %d %d", &a, &b, &c, &d) == 4) {
@@ -157,7 +221,9 @@ void Host::finger(int id, bool down, float u, float v) {
     const bool pictured = mSession.pixels() != nullptr;
     wingsi::screen::toPicture(u, v, pictured ? mSession.width() : mSize.width,
                               pictured ? mSession.height() : mSize.height, &x, &y);
-    if (!down) {
+    if (mMobile) {
+        fingers(mFingers.set(id, down, x, y, now()));
+    } else if (!down) {
         mTouch->up(id, now());
     } else {
         // down() leaves one that is down already alone.
@@ -170,6 +236,7 @@ void Host::key(int code, bool down) {
     activity();
     if (code == KEY_POWER) {
         if (down) setPower(!mOn);
+        mPower = down && mMobile ? now() : 0;
         return;
     }
     if (code == KEY_WAKEUP) {
@@ -177,7 +244,7 @@ void Host::key(int code, bool down) {
         return;
     }
     // Held, Volume Up brings Windows' own on-screen keyboard: a phone has no other.
-    if (code == KEY_VOLUMEUP && mOn) {
+    if (code == KEY_VOLUMEUP && mOn && !mMobile) {
         if (down) {
             if (!mVolumeUp) mVolumeUp = now();
         } else if (mVolumeUp > 0) {
@@ -209,9 +276,19 @@ void Host::mouse(int dx, int dy, int buttons, int wheel, int sideways) {
     wingsi::Box in = mClip.within(width, height);
     if (in.empty()) in = {0, 0, width, height};
     // As fast at every DPI.
-    const float speed = std::max(1.f, dpi() / 96.f);
+    const float speed = mMobile ? 2.f : std::max(1.f, dpi() / 96.f);
     mX = std::clamp(mX + int(float(dx) * speed), in.left, in.right - 1);
     mY = std::clamp(mY + int(float(dy) * speed), in.top, in.bottom - 1);
+    if (mMobile) {
+        // A phone's Windows has no mouse: the left button is a finger.
+        if ((buttons | mButtons) & 1) {
+            fingers(mFingers.set(kMouseFinger, buttons & 1, mX, mY, now()));
+        }
+        mButtons = buttons;
+        mPointer = true;
+        wingsi::screen::pointer(true, mX, mY, width, height);
+        return;
+    }
     if (dx || dy || buttons != mButtons) {
         char s[96];
         snprintf(s, sizeof s, "m %d %d %d %d %d", mX, mY, buttons, dx, dy);
@@ -228,14 +305,11 @@ void Host::setPower(bool on) {
     if (on == mOn) return;
     mOn = on;
     activity();
-    mTouch->cancel();
-    // Windows draws nothing while nobody sees it.
-    if (!on) mSession.send("z 0 0");
+    if (mMobile) fingers(mFingers.cancel(now()));
+    else mTouch->cancel();
+    if (!on) show(false);
     wingsi::screen::power(on);
-    if (on) {
-        mSession.send("z " + std::to_string(mSize.width) + " " + std::to_string(mSize.height));
-        mSession.send("f");
-    }
+    if (on) show(true);
     SetProperty("wingsi.screen", on ? "1" : "0");
     ALOGI("screen %s", on ? "on" : "off");
 }
@@ -249,11 +323,31 @@ void Host::battery() {
     android::base::ReadFileToString(dir + "status", &status);
     android::base::ReadFileToString("/sys/class/power_supply/usb/online", &online);
     capacity = android::base::Trim(capacity);
-    const int state = wingsi::batteryState(capacity.empty() ? -1 : atoi(capacity.c_str()),
-                                           android::base::Trim(status), atoi(online.c_str()) > 0);
+    status = android::base::Trim(status);
+    const int percent = capacity.empty() ? -1 : atoi(capacity.c_str());
+    if (mMobile) {
+        const std::string l = wingsi::batteryLine(percent, status, atoi(online.c_str()) > 0);
+        if (l != mBatteryLine) mSession.send(l);
+        mBatteryLine = l;
+        phone();
+        return;
+    }
+    const int state = wingsi::batteryState(percent, status, atoi(online.c_str()) > 0);
     if (state == mBattery) return;
     mBattery = state;
     mSession.send("B " + std::to_string(state));
+}
+
+void Host::phone() {
+    std::string interface, addresses;
+    network(&interface, &addresses);
+    if (addresses != mAddresses) mSession.send(wingsi::networkLine(interface, ++mChange));
+    mAddresses = addresses;
+    const std::string zone = GetProperty("persist.sys.timezone", "");
+    if (!zone.empty() && zone != mZone) mSession.send("Z " + zone);
+    mZone = zone;
+    // Wi-Fi may have come up only now: sooner than the battery asks for.
+    mBatteryAt = std::min(mBatteryAt, now() + 5000);
 }
 
 int Host::wait() {
@@ -261,6 +355,7 @@ int Host::wait() {
     int64_t due = mSession.fd() < 0 ? mRetry : mBatteryAt;
     if (const int left = mTouch->tick(t); left >= 0) due = std::min(due, t + left);
     if (mVolumeUp > 0) due = std::min(due, mVolumeUp + kKeyboardHoldMs);
+    if (mPower > 0) due = std::min(due, mPower + kPowerHoldMs);
     if (mOn && mTimeout && !mAwake && mPictured) due = std::min(due, mActive + mTimeout);
     return int(std::clamp<int64_t>(due - t, 0, 15000));
 }
@@ -292,7 +387,10 @@ int Host::run() {
                                              [this](const std::string& s) { mSession.send(s); });
     mInput = std::make_unique<wingsi::Input>(wingsi::InputEvents{
             [this](int id, bool down, float u, float v) { finger(id, down, u, v); },
-            [this] { mTouch->cancel(); },
+            [this] {
+                if (mMobile) fingers(mFingers.cancel(now()));
+                else mTouch->cancel();
+            },
             [this](int code, bool down) { key(code, down); },
             [this](int dx, int dy, int b, int w, int h) { mouse(dx, dy, b, w, h); }});
     mInput->start();
@@ -313,6 +411,7 @@ int Host::run() {
         if (fds[1].revents) {
             const bool open = mSession.receive();
             for (std::string l; mSession.next(&l);) line(l);
+            if (const int sound = mSession.takeSound(); sound >= 0) mSpeaker.open(sound);
             const wingsi::Box dirty = mSession.takeDirty();
             if (mOn && mSession.pixels() && !dirty.empty()) {
                 wingsi::screen::draw(mSession.pixels(), mSession.width(), mSession.height(),
@@ -328,7 +427,9 @@ int Host::run() {
             if (!open) {
                 ALOGI("the session closed the connection");
                 mSession.close();
+                mSpeaker.close();
                 mTouch->cancel();
+                mFingers = {};
                 mAwake = false;
                 mPictured = false;  // the screen stays on until there is a new picture
                 activity();
@@ -340,6 +441,12 @@ int Host::run() {
         if (mVolumeUp > 0 && t - mVolumeUp >= kKeyboardHoldMs) {
             mVolumeUp = -1;
             mSession.send("r\tosk.exe");
+        }
+        if (mPower > 0 && t - mPower >= kPowerHoldMs) {
+            mPower = 0;
+            ALOGI("the power key is held: Windows shuts down");
+            setPower(true);
+            mSession.send("X");
         }
         if (mOn && mTimeout && !mAwake && mPictured && t - mActive >= mTimeout) setPower(false);
     }
