@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../recovery/wifi/protocol.h"
 #include "files.h"
@@ -33,8 +34,13 @@ std::string askWifi(const std::string& request) {
     const std::string line = request + "\n";
     ucred peer{};
     socklen_t size = sizeof(peer);
+    // follow() has put its rights aside, and takes them back for this alone.
+    const uid_t self = geteuid();
+    const bool root = getuid() == 0 && self != 0 && seteuid(0) == 0;
+    const bool connected = connect(fd, reinterpret_cast<sockaddr*>(&a), length) == 0;
+    if (root && seteuid(self) != 0) _exit(1);
     // The name is anyone's to take while hosnext-wifi is not up.
-    if (connect(fd, reinterpret_cast<sockaddr*>(&a), length) == 0 &&
+    if (connected &&
         getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) == 0 && peer.uid == 0 &&
         write(fd, line.data(), line.size()) == static_cast<ssize_t>(line.size())) {
         char buffer[512];

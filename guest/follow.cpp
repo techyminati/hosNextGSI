@@ -133,6 +133,13 @@ void tellBrightness(const Container& c) {
 }
 
 int follow(const Container& c) {
+    // The folders are HarmonyOS' own, which may put links there: no root while writing into them.
+    if (geteuid() == 0 && (setegid(kUser) != 0 || seteuid(kUser) != 0)) {
+        perror("seteuid");
+        return 1;
+    }
+    // Nothing may be made where hosnext-setup is still to put an installation.
+    while (!exists(c.base + "/installed") || !exists(c.msh + "/rotation")) sleep(1);
     makeDirs(c.run);
     makeDirs(c.msh);
     Counter counter;
