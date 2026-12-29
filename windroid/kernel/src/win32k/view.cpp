@@ -1,0 +1,196 @@
+// Programs in windows of their own: the display can show single windows apart from the desktop
+// (host.cpp), each in a view that the window then fills. And the screen, whose size may change.
+//
+// Only one side takes input at a time, the desktop or one view: Display::front says which. Windows
+// of the others are not in its way, though all share the coordinates of one screen.
+#include <algorithm>
+
+#include "../log.hpp"
+#include "../nls.hpp"
+#include "draw.hpp"
+#include "host.hpp"
+#include "window.hpp"
+
+namespace pn::win32k {
+
+i32 screen_w() { return display().w; }
+i32 screen_h() { return display().h; }
+
+// ---- the size of the screen ---------------------------------------------------------------
+
+namespace {
+
+// The desktop's own picture, until a program paints it: black, as a phone is that starts. The app's page before it is black too.
+void paint_background(i32 w, i32 h) {
+    Display& d = display();
+    const u64 size = u64(w) * u64(h) * 4;
+    if (size > d.background_size) {  // the old one stays: a program may be drawing on it
+        d.background = shm_alloc(size);
+        d.background_size = size;
+    }
+    std::fill_n(gp<u32>(d.background), size_t(w) * h, 0u);
+}
+
+}  // namespace
+
+void display_init(int w, int h) {
+    display().w = w;
+    display().h = h;
+    paint_background(w, h);
+    display().dirty = Rect{0, 0, w, h};
+}
+
+void resize_screen(i32 w, i32 h) {
+    Display& d = display();
+    if (w == d.w && h == d.h) return;
+    const Rect old{0, 0, d.w, d.h};
+    d.w = w;
+    d.h = h;
+    paint_background(w, h);
+    d.dirty = Rect{0, 0, w, h};
+    if (!session_has(SLOT_SHARED) || !session_has(SLOT_WINDOWS) || !session_has(SLOT_QUEUES)) return;
+    // What the taskbar takes stays as wide.
+    Rect& work = work_area();
+    const Rect took{work.left, work.top, old.right - work.right, old.bottom - work.bottom};
+    screen_in_monitor();
+    work_area() = Rect{took.left, took.top, w - took.right, h - took.bottom};
+    fill_screen_metrics(server_info());
+    desktop()->rect() = desktop()->client() = Rect{0, 0, w, h};
+    set_cursor_pos(input_state().x, input_state().y);
+    ++layout_generation();
+    for (Window* k = desktop()->first_child(); k; k = k->next()) {
+        if (k->server_proc) continue;
+        fit_later(k);
+        post_message(k, 0x7E /*WM_DISPLAYCHANGE*/, 32, u64(u32(w & 0xFFFF) | u32(h) << 16));
+    }
+}
+
+// ---- windows in views ---------------------------------------------------------------------
+
+namespace {
+
+Window* root_owner(Window* w) {
+    w = w->top();
+    while (w && w->owner() && w->owner()->visible()) w = w->owner()->top();
+    return w;
+}
+
+bool of_shell(Window* w) {
+    if (!w->cls) return false;
+    std::u16string n = str(w->cls->name);
+    return n == u"Progman" || n == u"WorkerW" || n == u"Shell_TrayWnd" || n.starts_with(u"Pnt");
+}
+
+}  // namespace
+
+bool main_window(Window* w) {
+    if (!w->visible() || w->server_proc || w->destroying || !w->top_level() || of_shell(w)) return false;
+    if (w->exstyle() & 0x40000 /*WS_EX_APPWINDOW*/) return true;
+    if (w->exstyle() & (WS_EX_TOOLWINDOW | 0x08000000 /*WS_EX_NOACTIVATE*/)) return false;
+    if (w->owner() && w->owner()->visible()) return false;
+    return !w->text.empty() && w->rect().width() > 1;
+}
+
+u64 view_of(Window* w) {
+    if (!display().views) return 0;
+    Window* r = root_owner(w);
+    if (!r || r == desktop()) return 0;
+    if (r->view_w) return r->hwnd;
+    if (main_window(r)) return 0;
+    // A menu, a tip and the like, without an owner: with its thread's window, or its program's.
+    u64 same = 0;
+    for (Window* k = desktop()->first_child(); k; k = k->next()) {
+        if (!k->view_w) continue;
+        if (k->tid == r->tid) return k->hwnd;
+        if (k->pid == r->pid) same = k->hwnd;
+    }
+    return same;
+}
+
+bool in_front_view(Window* w) { return !display().views || view_of(w) == display().front; }
+
+Rect screen_for(Window* w) {
+    if (Window* v = w ? window(view_of(w)) : nullptr) return Rect{0, 0, v->view_w, v->view_h};
+    return Rect{0, 0, screen_w(), screen_h()};
+}
+
+// Puts a window where it belongs after its view or the screen has another size. On its own thread.
+void fit_window(Call& c, Window* w) {
+    const bool sizes = (w->style() & WS_THICKFRAME) != 0;
+    if (w->view_w) {
+        if (w->style() & WS_MINIMIZE) show_window(c, w, 9);
+        if (w->dead) return;
+        if (!w->viewed) {
+            w->viewed = true;
+            w->was_free = !(w->style() & WS_MAXIMIZE);
+            if (sizes && w->was_free) show_window(c, w, 3);
+            if (w->dead) return;
+        }
+        Rect r = w->rect();
+        if (sizes) {
+            const i32 b = (w->style() & WS_CAPTION) ? frame_width(w) : 0;
+            r = Rect{-b, (w->style() & WS_CAPTION) ? -b : 0, w->view_w + b, w->view_h + b};
+        } else {
+            r = offset(r, std::max(0, (w->view_w - r.width()) / 2) - r.left, std::max(0, (w->view_h - r.height()) / 2) - r.top);
+        }
+        set_window_pos(c, w, 0, r.left, r.top, r.width(), r.height(), 0x14);
+        return;
+    }
+    if (w->viewed) {
+        w->viewed = false;
+        if (sizes && w->was_free && (w->style() & WS_MAXIMIZE)) show_window(c, w, 9);
+        if (w->dead) return;
+    }
+    if (!w->visible() || (w->style() & WS_MINIMIZE) || of_shell(w)) return;
+    if (w->style() & WS_MAXIMIZE) {
+        MinMaxInfo mm = min_max_info(c, w);
+        if (!w->dead) set_window_pos(c, w, 0, mm.max_pos[0], mm.max_pos[1], mm.max_size[0], mm.max_size[1], 0x14);
+    } else if (main_window(w)) {  // its caption within reach
+        const Rect r = w->rect(), work = work_area();
+        const i32 x = std::max(work.left, std::min(r.left, work.right - r.width()));
+        const i32 y = std::max(work.top, std::min(r.top, work.bottom - r.height()));
+        if (x != r.left || y != r.top) set_window_pos(c, w, 0, x, y, 0, 0, 0x15);
+    }
+}
+
+void set_view(Window* w, i32 cx, i32 cy) {
+    if (w->view_w == cx && w->view_h == cy) return;
+    if (!w->view_w && cx) ++display().views;
+    if (w->view_w && !cx) --display().views;
+    damage(w->rect());
+    w->view_w = cx;
+    w->view_h = cy;
+    if (!cx && display().front == w->hwnd) display().front = 0;
+    fit_later(w);
+}
+
+void view_gone(Window* w) {
+    if (!w->view_w) return;
+    w->view_w = w->view_h = 0;
+    --display().views;
+    if (display().front == w->hwnd) display().front = 0;
+}
+
+void bring_to_front(u64 view) {
+    Display& d = display();
+    d.front = window(view) && window(view)->view_w ? view : 0;
+    Queue* q = find_queue(foreground_thread());
+    Window* now = q ? window(q->active) : nullptr;
+    if (now && in_front_view(now)) return;
+    if (d.front) {
+        activate(nullptr, window(view));
+        return;
+    }
+    Window* shell = nullptr;
+    for (Window* k = desktop()->first_child(); k; k = k->next()) {
+        if (!k->visible() || k->server_proc || view_of(k) || (k->style() & (WS_MINIMIZE | WS_DISABLED))) continue;
+        if (main_window(k)) {
+            activate(nullptr, k);
+            return;
+        }
+        if (k->cls && str(k->cls->name) == u"Progman") shell = k;
+    }
+    if (shell) activate(nullptr, shell);
+}
+
+}  // namespace pn::win32k

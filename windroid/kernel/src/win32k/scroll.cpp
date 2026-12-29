@@ -1,0 +1,284 @@
+// Scroll bars: their state, the ones in a window's frame, and following the mouse on them.
+#include "../syscall.hpp"
+#include "draw.hpp"
+#include "window.hpp"
+
+namespace pn::win32k {
+
+namespace {
+
+struct Bars {
+    smap<u64, ScrollState> by_key;  // hwnd << 2 | bar
+};
+Bars& bars() { return shared_state<Bars>(SLOT_SCROLL); }
+
+constexpr i32 kArrow = 17;
+enum Part { NONE = 0, LINE_UP = 0x3C, PAGE_UP = 0x3E, THUMB = 0x40, PAGE_DOWN = 0x3F, LINE_DOWN = 0x3D };
+
+struct Geometry {
+    i32 length, track, thumb, thumb_at;  // along the bar; thumb 0: nothing to scroll
+};
+
+Geometry geometry(const ScrollState& s, i32 length) {
+    Geometry g{length, std::max(0, length - 2 * kArrow), 0, 0};
+    i64 range = i64(s.max) - s.min + 1;
+    i64 page = std::max(s.page, 1);
+    if (s.disabled || range <= page || (s.page == 0 && range <= 1) || g.track < 8) return g;
+    g.thumb = s.page ? static_cast<i32>(std::max<i64>(8, i64(g.track) * s.page / range)) : 17;
+    g.thumb = std::min(g.thumb, g.track);
+    i64 span = range - page;
+    i32 pos = s.tracking ? s.track : s.pos;
+    g.thumb_at = span > 0 ? static_cast<i32>(i64(g.track - g.thumb) * (i64(pos) - s.min) / span) : 0;
+    g.thumb_at = std::clamp(g.thumb_at, 0, g.track - g.thumb);
+    return g;
+}
+
+i32 position_at(const ScrollState& s, const Geometry& g, i32 thumb_at) {
+    i64 span = i64(s.max) - s.min + 1 - std::max(s.page, 1);
+    i32 room = g.track - g.thumb;
+    if (room <= 0) return s.min;
+    return s.min + static_cast<i32>((i64(std::clamp(thumb_at, 0, room)) * span + room / 2) / room);
+}
+
+Part part_at(const Geometry& g, i32 at) {
+    if (at < kArrow) return LINE_UP;
+    if (at >= g.length - kArrow) return LINE_DOWN;
+    if (!g.thumb) return NONE;
+    at -= kArrow;
+    if (at < g.thumb_at) return PAGE_UP;
+    if (at >= g.thumb_at + g.thumb) return PAGE_DOWN;
+    return THUMB;
+}
+
+void arrow(Painter& p, i32 cx, i32 cy, int dir, u32 px) {  // 0 up, 1 down, 2 left, 3 right
+    for (i32 i = 0; i < 4; ++i) {
+        i32 d = (dir == 0 || dir == 2) ? i - 2 : 1 - i;
+        if (dir < 2) p.fill(Rect{cx - i, cy + d, cx + i + 1, cy + d + 1}, px);
+        else p.fill(Rect{cx + d, cy - i, cx + d + 1, cy + i + 1}, px);
+    }
+}
+
+}  // namespace
+
+ScrollState& scroll_state(u64 hwnd, u32 bar) { return bars().by_key[hwnd << 2 | (bar & 3)]; }
+void scroll_forget(u64 hwnd) {
+    for (u64 b = 0; b < 3; ++b) bars().by_key.erase(hwnd << 2 | b);
+}
+
+Rect scroll_bar_rect(Window* w, u32 bar) {
+    Rect cl = w->client();
+    if (bar == 2) return cl;
+    return bar == 1 ? Rect{cl.right, cl.top, cl.right + 17, cl.bottom} : Rect{cl.left, cl.bottom, cl.right, cl.bottom + 17};
+}
+
+void draw_scroll_bar(Painter& p, Window* w, u32 bar, const Rect& r) {
+    if (r.empty()) return;
+    const ScrollState& s = scroll_state(w->hwnd, bar);
+    bool v = bar == 1 || (bar == 2 && (w->style() & 1 /*SBS_VERT*/));
+    Geometry g = geometry(s, v ? r.height() : r.width());
+    p.fill(r, 0xF0F0F0);
+    u32 ink = g.thumb ? 0x606060 : 0xBFBFBF;
+    i32 mx = (r.left + r.right) / 2, my = (r.top + r.bottom) / 2;
+    if (v) {
+        arrow(p, mx, r.top + kArrow / 2, 0, ink);
+        arrow(p, mx, r.bottom - kArrow / 2 - 1, 1, ink);
+        if (g.thumb) {
+            i32 y = r.top + kArrow + g.thumb_at;
+            p.fill(Rect{r.left + 2, y, r.right - 2, y + g.thumb}, s.tracking ? 0x606060 : 0xCDCDCD);
+        }
+    } else {
+        arrow(p, r.left + kArrow / 2, my, 2, ink);
+        arrow(p, r.right - kArrow / 2 - 1, my, 3, ink);
+        if (g.thumb) {
+            i32 x = r.left + kArrow + g.thumb_at;
+            p.fill(Rect{x, r.top + 2, x + g.thumb, r.bottom - 2}, s.tracking ? 0x606060 : 0xCDCDCD);
+        }
+    }
+}
+
+static void redraw(Window* w, u32 bar) {
+    if (bar < 2 && !(w->style() & (bar == 1 ? WS_VSCROLL : WS_HSCROLL))) return;
+    if (!really_visible(w)) return;
+    Painter p(w, bar < 2);
+    draw_scroll_bar(p, w, bar, scroll_bar_rect(w, bar));
+}
+
+void track_scroll_bar(Call& c, Window* w, u32 bar, i32 x, i32 y) {
+    u64 h = w->hwnd;
+    bool v = bar == 1 || (bar == 2 && (w->style() & 1));
+    Queue& q = queue_of(w->tid);
+    Window* to = bar == 2 ? w->parent() : w;
+    if (!to) return;
+    u64 hto = to->hwnd, ctl = bar == 2 ? h : 0;
+    u32 msg = v ? 0x115 : 0x114;  // WM_VSCROLL, WM_HSCROLL
+    auto along = [&](i32 px, i32 py) {
+        Rect r = scroll_bar_rect(w, bar);
+        return v ? py - r.top : px - r.left;
+    };
+    auto length = [&] {
+        Rect r = scroll_bar_rect(w, bar);
+        return v ? r.height() : r.width();
+    };
+    Geometry g = geometry(scroll_state(h, bar), length());
+    Part part = part_at(g, along(x, y));
+    if (part == NONE || !g.thumb) return;
+    i32 grab = along(x, y) - kArrow - g.thumb_at;
+    set_capture(q, h);
+    auto send = [&](u32 code, i32 pos) {
+        if (Window* t = window(hto)) send_message(c, t, msg, code | (u64(u32(pos) & 0xFFFF) << 16), ctl);
+        return window(h) != nullptr;
+    };
+    // SB_LINEUP 0, SB_LINEDOWN 1, SB_PAGEUP 2, SB_PAGEDOWN 3, SB_THUMBPOSITION 4, SB_THUMBTRACK 5
+    u32 code = part == LINE_UP ? 0 : part == LINE_DOWN ? 1 : part == PAGE_UP ? 2 : 3;
+    if (part == THUMB) {
+        ScrollState& s = scroll_state(h, bar);
+        s.tracking = true;
+        s.track = s.pos;
+        redraw(w, bar);
+    } else if (!send(code, 0)) {
+        return;
+    }
+    u64 next = now_ms() + 400;
+    while (window(h) && q.capture == h) {
+        Msg m;
+        if (!next_message(c, q, 0, 0x200, 0x20E, true, m)) {
+            if (part != THUMB && now_ms() >= next) {
+                next = now_ms() + 50;
+                i32 px, py;
+                cursor_pos(px, py);
+                Rect r = scroll_bar_rect(w, bar);
+                bool over = px >= r.left && px < r.right && py >= r.top && py < r.bottom;
+                if (over && part_at(geometry(scroll_state(h, bar), length()), along(px, py)) == part && !send(code, 0)) return;
+            }
+            // Let the window show what it scrolled to.
+            Msg pm;
+            if (next_message(c, q, 0, 0x0F, 0x0F, true, pm)) dispatch(c, pm);
+            else wait_for_message(q, part == THUMB ? 500 : 25);
+            continue;
+        }
+        if (part == THUMB && (m.message == 0x200 || m.message == 0x202)) {
+            ScrollState& s = scroll_state(h, bar);
+            i32 pos = position_at(s, geometry(s, length()), along(m.x, m.y) - kArrow - grab);
+            if (pos != s.track) {
+                s.track = pos;
+                redraw(w, bar);
+                if (!send(5, pos)) return;
+            }
+        }
+        if (m.message == 0x202) break;
+    }
+    Window* again = window(h);
+    if (!again) return;
+    if (q.capture == h) set_capture(q, 0);
+    ScrollState& s = scroll_state(h, bar);
+    i32 pos = s.track;
+    s.tracking = false;
+    if (part == THUMB && !send(4, pos)) return;
+    if (!send(8 /*SB_ENDSCROLL*/, 0)) return;
+    redraw(again, bar);
+}
+
+// NtUserSetScrollInfo(hwnd, bar, SCROLLINFO*, redraw) -> new position. SCROLLINFO {cbSize,
+// fMask, nMin, nMax, nPage, nPos, nTrackPos}
+NTSYS(NtUserSetScrollInfo) {
+    u64 si = c.arg(2);
+    Window* w = window(c.arg(0));
+    if (!si || !w) return 0;
+    u32 bar = c.arg32(1), mask = *gp<u32>(si + 4);
+    ScrollState& s = scroll_state(w->hwnd, bar);
+    ScrollState old = s;
+    if (mask & 1) {
+        s.min = *gp<i32>(si + 8);
+        s.max = std::max(s.min, *gp<i32>(si + 12));
+    }
+    if (mask & 2) s.page = std::clamp<i32>(*gp<i32>(si + 16), 0, s.max - s.min + 1);
+    if (mask & 4) s.pos = *gp<i32>(si + 20);
+    s.pos = std::max(std::min(s.pos, s.max - std::max(s.page - 1, 0)), s.min);
+    bool scrolls = s.max - s.min + 1 > std::max(s.page, 1);
+    if (bar < 2 && (mask & 3)) {
+        // A bar with nothing to scroll is hidden, unless it is to be shown disabled.
+        if (mask & 8 /*SIF_DISABLENOSCROLL*/) {
+            s.disabled = !scrolls;
+        } else {
+            u32 bit = bar ? WS_VSCROLL : WS_HSCROLL;
+            bool shown = (w->style() & bit) != 0;
+            s.disabled = false;
+            if (shown != scrolls) {
+                w->style() ^= bit;
+                i32 pos = s.pos;
+                set_window_pos(c, w, 0, 0, 0, 0, 0, 0x37 /*NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED*/);
+                return static_cast<u64>(static_cast<u32>(pos));
+            }
+        }
+    }
+    i32 pos = s.pos;
+    if (c.arg32(3) && (old.min != s.min || old.max != s.max || old.page != s.page || old.pos != s.pos || old.disabled != s.disabled))
+        redraw(w, bar);
+    return static_cast<u64>(static_cast<u32>(pos));
+}
+
+// NtUserSBGetParms(hwnd, bar, SBDATA*, SCROLLINFO*)
+NTSYS(NtUserSBGetParms) {
+    u64 si = c.arg(3);
+    if (!si || !window(c.arg(0))) return 0;
+    const ScrollState& s = scroll_state(c.arg(0), c.arg32(1));
+    u32 mask = *gp<u32>(si + 4);
+    if (mask & 1) { *gp<i32>(si + 8) = s.min; *gp<i32>(si + 12) = s.max; }
+    if (mask & 2) *gp<i32>(si + 16) = s.page;
+    if (mask & 4) *gp<i32>(si + 20) = s.pos;
+    if (mask & 0x10) *gp<i32>(si + 24) = s.tracking ? s.track : s.pos;
+    return 1;
+}
+
+// NtUserShowScrollBar(hwnd, bar, show): SB_BOTH 3
+NTSYS(NtUserShowScrollBar) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    u32 bar = c.arg32(1);
+    if (bar == 2) {
+        show_window(c, w, c.arg32(2) ? 5 : 0);
+        return 1;
+    }
+    u32 bits = (bar != 1 ? WS_HSCROLL : 0) | (bar != 0 ? WS_VSCROLL : 0);
+    u32 st = c.arg32(2) ? w->style() | bits : w->style() & ~bits;
+    if (st != w->style()) {
+        w->style() = st;
+        set_window_pos(c, w, 0, 0, 0, 0, 0, 0x37);
+    }
+    return 1;
+}
+
+// NtUserEnableScrollBar(hwnd, bar, arrows): 3 disables both
+NTSYS(NtUserEnableScrollBar) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    for (u32 b = 0; b < 3; ++b) {
+        if (c.arg32(1) != b && !(c.arg32(1) == 3 && b < 2)) continue;
+        scroll_state(w->hwnd, b).disabled = c.arg32(2) == 3;
+        redraw(w, b);
+    }
+    return 1;
+}
+
+// NtUserGetScrollBarInfo(hwnd, object, SCROLLBARINFO* {cbSize, rc@4, dxyLineButton@0x14, thumb top, bottom, reserved, state[6]})
+NTSYS(NtUserGetScrollBarInfo) {
+    Window* w = window(c.arg(0));
+    u64 p = c.arg(2);
+    if (!w || !p) return 0;
+    i32 obj = static_cast<i32>(c.arg32(1));  // OBJID_HSCROLL -6, OBJID_VSCROLL -5, OBJID_CLIENT -4
+    u32 bar = obj == -5 ? 1 : obj == -6 ? 0 : 2;
+    Rect r = scroll_bar_rect(w, bar);
+    bool v = bar == 1 || (bar == 2 && (w->style() & 1));
+    Geometry g = geometry(scroll_state(w->hwnd, bar), v ? r.height() : r.width());
+    *gp<Rect>(p + 4) = r;
+    gp<i32>(p + 0x14)[0] = kArrow;
+    gp<i32>(p + 0x14)[1] = kArrow + g.thumb_at;
+    gp<i32>(p + 0x14)[2] = kArrow + g.thumb_at + g.thumb;
+    gp<i32>(p + 0x14)[3] = 0;
+    for (int i = 0; i < 6; ++i) gp<u32>(p + 0x24)[i] = 0;
+    bool there = bar == 2 || (w->style() & (bar == 1 ? WS_VSCROLL : WS_HSCROLL));
+    gp<u32>(p + 0x24)[0] = there ? (g.thumb ? 0 : 1) : 0x8000;
+    return 1;
+}
+
+}  // namespace pn::win32k

@@ -1,0 +1,810 @@
+// Small services: DPI, desktops, accelerators, cursors, and GDI queries user32 makes in passing.
+#include <unistd.h>
+
+#include <atomic>
+#include <cstring>
+
+#include "../log.hpp"
+#include "../syscall.hpp"
+#include "draw.hpp"
+#include "panel.hpp"
+#include "window.hpp"
+#include "../boot.hpp"
+
+namespace pn::win32k {
+
+NTSYS(NtUserGetDpiForCurrentProcess) { return 96; }
+
+
+NTSYS(NtUserRemoteConnectState) { return 0; }
+
+// One desktop and one window station; their handles are only compared and closed.
+constexpr u64 kDesktopHandle = 0x7FF0, kWinStaHandle = 0x7FF4;
+NTSYS(NtUserGetThreadDesktop) { return kDesktopHandle; }
+NTSYS(NtUserGetProcessWindowStation) { return kWinStaHandle; }
+
+NTSYS(NtUserOpenDesktop) { return kDesktopHandle; }
+NTSYS(NtUserCloseDesktop) { return 1; }
+// Windows shows a ghost in place of one that no longer answers. There are none here.
+NTSYS(NtUserHungWindowFromGhostWindow) { return 0; }
+NTSYS(NtUserGhostWindowFromHungWindow) { return 0; }
+
+// NtUserBuildNameList(hwinsta, size, NAMELIST* {bytes, count, names, each with its end}, *bytes needed):
+// the desktops of a window station, or with none, the window stations
+NTSYS(NtUserBuildNameList) {
+    const std::u16string name = c.arg(0) ? u"Default" : u"WinSta0";
+    u32 need = 8 + static_cast<u32>(name.size() + 1) * 2 + 2;
+    if (c.arg(3)) *gp<u32>(c.arg(3)) = need;
+    if (c.arg32(1) < need || !c.arg(2)) return st::BUFFER_TOO_SMALL;
+    u64 p = c.arg(2);
+    std::memset(gp<void>(p), 0, need);
+    gp<u32>(p)[0] = need;
+    gp<u32>(p)[1] = 1;
+    std::memcpy(gp<void>(p + 8), name.data(), name.size() * 2);
+    return st::SUCCESS;
+}
+
+// NtUserGetObjectInformation(h, index, buffer, length, *needed): UOI_NAME 2, UOI_FLAGS 1, UOI_TYPE 3
+NTSYS(NtUserGetObjectInformation) {
+    u64 h = c.arg(0);
+    u32 index = c.arg32(1), len = c.arg32(3);
+    u64 buf = c.arg(2), needed = c.arg(4);
+    std::u16string v;
+    if (index == 1) {  // USEROBJECTFLAGS {fInherit, fReserved, dwFlags}
+        if (needed) *gp<u32>(needed) = 12;
+        if (len < 12) return 0;
+        gp<u32>(buf)[0] = 0;
+        gp<u32>(buf)[1] = 0;
+        gp<u32>(buf)[2] = 1;  // WSF_VISIBLE / DF_ALLOWOTHERACCOUNTHOOK
+        return 1;
+    }
+    if (index == 2) v = h == kWinStaHandle ? u"WinSta0" : u"Default";
+    else if (index == 3) v = h == kWinStaHandle ? u"WindowStation" : u"Desktop";
+    else return 0;
+    u32 bytes = static_cast<u32>((v.size() + 1) * 2);
+    if (needed) *gp<u32>(needed) = bytes;
+    if (len < bytes || !buf) return 0;
+    std::memcpy(gp<void>(buf), v.c_str(), bytes);
+    return 1;
+}
+
+// NtUserGetProcessUIContextInformation(hprocess, PROCESS_UICONTEXT_INFORMATION*)
+NTSYS(NtUserGetProcessUIContextInformation) {
+    if (c.arg(1)) std::memset(gp<void>(c.arg(1)), 0, 8);
+    return 1;
+}
+
+// ---- accelerators -------------------------------------------------------------------------
+
+namespace {
+struct Accel {
+    u16 virt, key, cmd;
+};
+struct AccelTable {
+    u32 pid = 0;
+    svector<Accel> v;
+};
+struct Accels {
+    smap<u64, AccelTable> all;
+};
+smap<u64, AccelTable>& accels() { return shared_state<Accels>(SLOT_ACCELS).all; }
+}  // namespace
+
+void accels_gone(u32 pid) {
+    for (auto it = accels().begin(); it != accels().end();) {
+        if (it->second.pid != pid) {
+            ++it;
+            continue;
+        }
+        handle_free(it->first);
+        it = accels().erase(it);
+    }
+}
+
+// NtUserCreateAcceleratorTable(ACCEL*, count): ACCEL {u8 fVirt; u16 key; u16 cmd} (6 bytes)
+NTSYS(NtUserCreateAcceleratorTable) {
+    u64 p = c.arg(0);
+    u32 n = c.arg32(1);
+    if (!p || !n || n > 4096) return 0;
+    std::vector<Accel> v(n);
+    for (u32 i = 0; i < n; ++i) {
+        v[i].virt = *gp<u8>(p + 6 * i);
+        v[i].key = *gp<u16>(p + 6 * i + 2);
+        v[i].cmd = *gp<u16>(p + 6 * i + 4);
+    }
+    u64 obj = heap_alloc(0x10);
+    u64 h = handle_alloc(TYPE_ACCELTABLE, obj, w32(c).tid);
+    *gp<u64>(obj) = h;
+    accels()[h] = AccelTable{current_pid(), svector<Accel>(v.begin(), v.end())};
+    return h;
+}
+
+// NtUserCopyAcceleratorTable(haccel, ACCEL*, count) -> entries
+NTSYS(NtUserCopyAcceleratorTable) {
+    auto it = accels().find(c.arg(0));
+    if (it == accels().end()) return 0;
+    u64 p = c.arg(1);
+    u32 n = c.arg32(2);
+    if (!p) return it->second.v.size();
+    u32 k = std::min<u32>(n, static_cast<u32>(it->second.v.size()));
+    for (u32 i = 0; i < k; ++i) {
+        *gp<u8>(p + 6 * i) = static_cast<u8>(it->second.v[i].virt);
+        *gp<u8>(p + 6 * i + 1) = 0;
+        *gp<u16>(p + 6 * i + 2) = it->second.v[i].key;
+        *gp<u16>(p + 6 * i + 4) = it->second.v[i].cmd;
+    }
+    return k;
+}
+
+NTSYS(NtUserDestroyAcceleratorTable) {
+    if (!accels().erase(c.arg(0))) return 0;
+    handle_free(c.arg(0));
+    return 1;
+}
+
+// NtUserTranslateAccelerator(hwnd, haccel, MSG*): WM_KEYDOWN / WM_SYSKEYDOWN with the
+// modifiers held -> WM_COMMAND (HIWORD 1).
+NTSYS(NtUserTranslateAccelerator) {
+    Window* w = window(c.arg(0));
+    u64 m = c.arg(2);
+    if (!w || !m) return 0;
+    u32 msg = *gp<u32>(m + 8);
+    if (msg != 0x100 && msg != 0x104 && msg != 0x102 && msg != 0x106) return 0;
+    u64 key = *gp<u64>(m + 0x10);
+    u32 mods = key_modifiers(queue_of(w32(c).tid).keys);
+    auto it = accels().find(c.arg(1));
+    if (it == accels().end()) return 0;
+    for (const Accel& a : it->second.v) {
+        bool virt = a.virt & 1;
+        if (virt != (msg == 0x100 || msg == 0x104)) continue;
+        if (a.key != (key & 0xFFFF)) continue;
+        if (virt) {
+            u32 want = (a.virt & 0x1C) >> 2;  // FSHIFT 4, FCONTROL 8, FALT 0x10 -> 1, 2, 4
+            if (want != mods) continue;
+        }
+        // Alt and a menu's letter come here too when the key matches; menus are told first.
+        if (enabled(w)) {
+            bool sys = (a.cmd & 0xF000) == 0xF000 && a.cmd >= 0xF000;
+            send_message(c, w, sys ? 0x112 : 0x111 /*WM_COMMAND*/, sys ? a.cmd : (1ull << 16) | a.cmd, 0);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+// ---- GDI queries --------------------------------------------------------------------------
+
+// NtGdiGetDCforBitmap(hbm) -> the DC it is selected into
+NTSYS(NtGdiGetDCforBitmap) {
+    auto b = gdi_get_as<Bitmap>(c.arg(0), GDI_BITMAP);
+    return b ? b->selected_into : 0;
+}
+
+NTSYS(NtGdiQueryFontAssocInfo) { return 0; }
+NTSYS(NtGdiGetEntry) { return 0; }
+
+// NtUserTransformRect / NtUserTransformPoint(p, from-context, to-context, ...): coordinates
+// between DPI contexts. Everything runs at 96 DPI, so nothing changes.
+NTSYS(NtUserTransformRect) { return 1; }
+NTSYS(NtUserTransformPoint) { return 1; }
+
+// NtGdiRectVisible(hdc, RECT*)
+NTSYS(NtGdiRectVisible) {
+    auto d = dc_get(c.arg(0));
+    if (!d || !c.arg(1)) return 0;
+    Rect r = offset(*gp<Rect>(c.arg(1)), d->org_x, d->org_y);
+    return intersect_with(d->clips, r).empty() ? 0 : 1;
+}
+
+// NtGdiGetNearestColor(hdc, color)
+NTSYS(NtGdiGetNearestColor) { return c.arg32(1) & 0xFFFFFF; }
+
+
+// NtGdiGetCharWidthInfo(hdc, CHWIDTHINFO*)
+NTSYS(NtGdiGetCharWidthInfo) {
+    if (c.arg(1)) std::memset(gp<void>(c.arg(1)), 0, 16);
+    return 1;
+}
+
+// NtUserFillWindow(hwndParent, hwnd, hdc, hbrush)
+NTSYS(NtUserFillWindow) {
+    Window* w = window(c.arg(1));
+    if (!w || !dc_get(c.arg(2))) return 0;
+    u64 hbr = c.arg(3);
+    if (hbr <= 6) {  // a CTLCOLOR_* type: the parent picks the brush (WM_CTLCOLORMSGBOX + type)
+        Window* parent = window(c.arg(0));
+        u32 msg = 0x132 + static_cast<u32>(hbr);
+        hbr = parent ? send_message(c, parent, msg, c.arg(2), w->hwnd) : 0;
+        if (!hbr) hbr = 6;  // COLOR_WINDOW + 1
+    }
+    auto d = dc_get(c.arg(2));
+    if (!d) return 0;
+    Rect r = dc_bounds(*d);
+    if (hbr <= 31) fill(*d, r, to_pixel(sys_color(static_cast<int>(hbr) - 1)));
+    else fill_brush(*d, r, hbr);
+    return 1;
+}
+
+
+// ---- window properties --------------------------------------------------------------------
+
+// NtUserSetProp(hwnd, atom, data)
+NTSYS(NtUserSetProp) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    w->props[static_cast<u16>(c.arg(1))] = c.arg(2);
+    return 1;
+}
+
+// NtUserSetProp2(hwnd, UNICODE_STRING* name, data)
+NTSYS(NtUserSetProp2) {
+    Window* w = window(c.arg(0));
+    u64 us = c.arg(1);
+    if (!w || !us || !*gp<u64>(us + 8)) return 0;
+    std::u16string name(gp<char16_t>(*gp<u64>(us + 8)), *gp<u16>(us) / 2);
+    u16 atom = 0;
+    if (!nt_success(atom_add(global_atoms(), name, atom))) return 0;
+    w->props[atom] = c.arg(2);
+    return 1;
+}
+
+// NtUserGetProp(hwnd, atom)
+NTSYS(NtUserGetProp) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    auto it = w->props.find(static_cast<u16>(c.arg(1)));
+    return it == w->props.end() ? 0 : it->second;
+}
+
+// NtUserGetProp2(hwnd, UNICODE_STRING* name)
+NTSYS(NtUserGetProp2) {
+    Window* w = window(c.arg(0));
+    u64 us = c.arg(1);
+    if (!w || !us || !*gp<u64>(us + 8)) return 0;
+    std::u16string name(gp<char16_t>(*gp<u64>(us + 8)), *gp<u16>(us) / 2);
+    u16 atom = 0;
+    if (!nt_success(atom_find(global_atoms(), name, atom))) return 0;
+    auto it = w->props.find(atom);
+    return it == w->props.end() ? 0 : it->second;
+}
+
+// NtUserRemoveProp(hwnd, atom) -> the data
+NTSYS(NtUserRemoveProp) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    auto it = w->props.find(static_cast<u16>(c.arg(1)));
+    if (it == w->props.end()) return 0;
+    u64 v = it->second;
+    w->props.erase(it);
+    return v;
+}
+
+// NtUserIsTopLevelWindow(hwnd)
+NTSYS(NtUserIsTopLevelWindow) {
+    Window* w = window(c.arg(0));
+    return w && w->parent() == desktop() ? 1 : 0;
+}
+
+NTSYS(NtUserSelectPalette) { return stock_object(15); }
+
+// ---- windows seen from outside ------------------------------------------------------------
+
+// NtUserBuildHwndList(hdesk, hwnd, children, ?, tid, max, HWND* list, u32* needed): the list
+// ends with HWND 1, which is counted.
+NTSYS(NtUserBuildHwndList) {
+    std::vector<u64> v;
+    Window* w = window(c.arg(1));
+    u32 tid = c.arg32(4);
+    if (c.arg32(2) && w) each_descendant(w, [&](Window* k) { if (!k->destroying) v.push_back(k->hwnd); });
+    else
+        for (Window* k = w ? w : desktop()->first_child(); k; k = k->next())
+            if (!k->destroying && !k->server_proc && (!tid || k->tid == tid)) v.push_back(k->hwnd);
+    v.push_back(1);
+    if (c.arg(7)) *gp<u32>(c.arg(7)) = static_cast<u32>(v.size());
+    if (c.arg32(5) < v.size()) return st::BUFFER_TOO_SMALL;
+    std::memcpy(gp<void>(c.arg(6)), v.data(), v.size() * 8);
+    return st::SUCCESS;
+}
+
+// NtUserFindWindowEx(parent, after, UNICODE_STRING* class, UNICODE_STRING* title, type)
+NTSYS(NtUserFindWindowEx) {
+    Name k = read_name(c.arg(2));
+    bool any_class = !c.arg(2) || (!k.atom && k.text.empty()), any_title = !c.arg(3) || !*gp<u64>(c.arg(3) + 8);
+    std::u16string title;
+    if (!any_title) title.assign(gp<char16_t>(*gp<u64>(c.arg(3) + 8)), *gp<u16>(c.arg(3)) / 2);
+    Window* p = c.arg(0) == static_cast<u64>(-3) ? message_root() : c.arg(0) ? window(c.arg(0)) : desktop();
+    if (!p) return 0;
+    Window* after = window(c.arg(1));
+    for (Window* w = after ? after->next() : p->first_child(); w; w = w->next()) {
+        if (w->destroying || (w->server_proc && any_class)) continue;
+        if (!any_class && (k.atom ? w->cls->atom != k.atom : upcase(str(w->cls->name)) != upcase(k.text))) continue;
+        if (!any_title && upcase(w->title()) != upcase(title)) continue;
+        return w->hwnd;
+    }
+    return 0;
+}
+
+// NtUserWindowFromPoint(POINT)
+static void split_point(u64 v, i32& x, i32& y) {
+    x = static_cast<i32>(v & 0xFFFFFFFF);
+    y = static_cast<i32>(v >> 32);
+}
+NTSYS(NtUserWindowFromPoint) {
+    i32 x, y;
+    split_point(c.arg(0), x, y);
+    Window* w = window_from_point(x, y);
+    return w ? w->hwnd : desktop()->hwnd;
+}
+NTSYS(NtUserWindowFromPhysicalPoint) { return sys_NtUserWindowFromPoint(c); }
+
+// NtUserChildWindowFromPointEx(parent, POINT client, flags): CWP_SKIPINVISIBLE 1, DISABLED 2, TRANSPARENT 4
+NTSYS(NtUserChildWindowFromPointEx) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    i32 x, y;
+    split_point(c.arg(1), x, y);
+    x += w->client().left;
+    y += w->client().top;
+    auto in = [&](const Rect& r) { return x >= r.left && x < r.right && y >= r.top && y < r.bottom; };
+    if (!in(w->client())) return 0;
+    u32 fl = c.arg32(2);
+    for (Window* k = w->first_child(); k; k = k->next()) {
+        if (!in(k->rect()) || ((fl & 1) && !k->visible()) || ((fl & 2) && (k->style() & WS_DISABLED)) ||
+            ((fl & 4) && (k->exstyle() & WS_EX_TRANSPARENT)))
+            continue;
+        return k->hwnd;
+    }
+    return w->hwnd;
+}
+NTSYS(NtUserRealChildWindowFromPoint) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    i32 x, y;
+    split_point(c.arg(1), x, y);
+    x += w->client().left;
+    y += w->client().top;
+    for (Window* k = w->first_child(); k; k = k->next()) {
+        const Rect& r = k->rect();
+        if (k->visible() && x >= r.left && x < r.right && y >= r.top && y < r.bottom) return k->hwnd;
+    }
+    return w->hwnd;
+}
+
+// NtUserQueryWindow(hwnd, what): 0 process, 1 real process, 2 thread, 3 active, 4 focus, 5 hung
+NTSYS(NtUserQueryWindow) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    Queue* q = find_queue(w->tid);
+    switch (c.arg32(1)) {
+    case 0: case 1: return w->f<u32>(wnd::pid);
+    case 2: return w->f<u32>(wnd::tid);
+    case 3: return q ? q->active : 0;
+    case 4: return q ? q->focus : 0;
+    case 5: return q && hung(*q);
+    }
+    return 0;
+}
+
+// NtUserEnableWindow(hwnd, enable) -> whether it was disabled
+NTSYS(NtUserEnableWindow) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    bool was_disabled = (w->style() & WS_DISABLED) != 0, on = c.arg32(1) != 0;
+    if (on == !was_disabled) return was_disabled;
+    if (!on) {
+        send_message(c, w, 0x1F /*WM_CANCELMODE*/, 0, 0);
+        if (w->dead) return was_disabled;
+        w->style() |= WS_DISABLED;
+        Queue& q = queue_of(w->tid);
+        for (Window* f = window(q.focus); f; f = f->parent())
+            if (f == w) {
+                if (w->tid == w32(c).tid) set_focus(c, nullptr);
+                break;
+            }
+    } else {
+        w->style() &= ~WS_DISABLED;
+    }
+    if (!w->dead) send_message(c, w, 0x0A /*WM_ENABLE*/, on, 0);
+    return was_disabled;
+}
+
+// WINDOWPLACEMENT {length, flags, showCmd, ptMinPosition, ptMaxPosition, rcNormalPosition@0x1c}
+NTSYS(NtUserGetWindowPlacement) {
+    Window* w = window(c.arg(0));
+    u64 p = c.arg(1);
+    if (!w || !p) return 0;
+    *gp<u32>(p + 4) = w->was_maximized && (w->style() & WS_MINIMIZE) ? 2 : 0;  // WPF_RESTORETOMAXIMIZED
+    *gp<u32>(p + 8) = (w->style() & WS_MINIMIZE) ? 2 : (w->style() & WS_MAXIMIZE) ? 3 : 1;
+    for (int i = 0; i < 4; ++i) gp<i32>(p + 0xc)[i] = -1;
+    Rect r = w->rect();
+    if (w->child() && w->parent()) r = offset(r, -w->parent()->client().left, -w->parent()->client().top);
+    if ((w->style() & (WS_MINIMIZE | WS_MAXIMIZE)) && w->have_normal) r = w->normal;
+    *gp<Rect>(p + 0x1c) = r;
+    return 1;
+}
+NTSYS(NtUserSetWindowPlacement) {
+    Window* w = window(c.arg(0));
+    u64 p = c.arg(1);
+    if (!w || !p) return 0;
+    Rect r = *gp<Rect>(p + 0x1c);
+    u32 cmd = *gp<u32>(p + 8);
+    if (!w->child()) {  // somewhere it can be seen
+        i32 dx = std::max(std::min(r.left, screen_w() - 60), 60 - r.width()) - r.left;
+        i32 dy = std::max(std::min(r.top, screen_h() - 30), 0) - r.top;
+        r = offset(r, dx, dy);
+    }
+    w->normal = r;
+    w->have_normal = true;
+    if (!(w->style() & (WS_MINIMIZE | WS_MAXIMIZE)))
+        set_window_pos(c, w, 0, r.left, r.top, r.width(), r.height(), 0x14);
+    if (!w->dead) show_window(c, w, cmd);
+    return 1;
+}
+
+// ---- deferred positions -------------------------------------------------------------------
+
+namespace {
+struct Deferred {
+    u64 hwnd, after;
+    i32 x, y, cx, cy;
+    u32 flags;
+};
+std::map<u64, std::vector<Deferred>> g_defer;
+u64 g_next_defer = 0x00450001;
+}  // namespace
+
+NTSYS(NtUserBeginDeferWindowPos) {
+    u64 h = g_next_defer++;
+    g_defer[h];
+    return h;
+}
+// NtUserDeferWindowPosAndBand(hdwp, hwnd, after, x, y, cx, cy, flags, band, bandAfter)
+NTSYS(NtUserDeferWindowPosAndBand) {
+    auto it = g_defer.find(c.arg(0));
+    if (it == g_defer.end()) return 0;
+    it->second.push_back({c.arg(1), c.arg(2), static_cast<i32>(c.arg32(3)), static_cast<i32>(c.arg32(4)),
+                          static_cast<i32>(c.arg32(5)), static_cast<i32>(c.arg32(6)), c.arg32(7)});
+    return c.arg(0);
+}
+NTSYS(NtUserEndDeferWindowPosEx) {
+    auto it = g_defer.find(c.arg(0));
+    if (it == g_defer.end()) return 0;
+    std::vector<Deferred> v = std::move(it->second);
+    g_defer.erase(it);
+    for (const Deferred& d : v)
+        if (Window* w = window(d.hwnd)) set_window_pos(c, w, d.after, d.x, d.y, d.cx, d.cy, d.flags);
+    return 1;
+}
+
+// ---- layered and shaped windows -----------------------------------------------------------
+
+// NtUserSetLayeredWindowAttributes(hwnd, key, alpha, flags): LWA_COLORKEY 1, LWA_ALPHA 2
+NTSYS(NtUserSetLayeredWindowAttributes) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    w->colorkey = to_pixel(c.arg32(1) & 0xFFFFFF);
+    w->alpha = (c.arg32(3) & 2) ? static_cast<u8>(c.arg32(2)) : 255;
+    w->layered = static_cast<u8>(0x80 | (c.arg32(3) & 3) | 8);
+    damage(w);
+    return 1;
+}
+NTSYS(NtUserGetLayeredWindowAttributes) {
+    Window* w = window(c.arg(0));
+    if (!w || !(w->layered & 8)) return 0;
+    if (c.arg(1)) *gp<u32>(c.arg(1)) = to_colorref(w->colorkey);
+    if (c.arg(2)) *gp<u8>(c.arg(2)) = w->alpha;
+    if (c.arg(3)) *gp<u32>(c.arg(3)) = w->layered & 3;
+    return 1;
+}
+
+// NtUserUpdateLayeredWindow(hwnd, hdcDst, POINT* dst, SIZE*, hdcSrc, POINT* src, key, BLENDFUNCTION*, flags, dirty)
+NTSYS(NtUserUpdateLayeredWindow) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    Rect r = w->rect();
+    i32 x = c.arg(2) ? gp<i32>(c.arg(2))[0] : r.left, y = c.arg(2) ? gp<i32>(c.arg(2))[1] : r.top;
+    i32 cx = c.arg(3) ? gp<i32>(c.arg(3))[0] : r.width(), cy = c.arg(3) ? gp<i32>(c.arg(3))[1] : r.height();
+    if (x != r.left || y != r.top || cx != r.width() || cy != r.height())
+        set_window_pos(c, w, 0, x, y, cx, cy, 0x14 | 0x8);
+    if (w->dead) return 0;
+    if (auto src = c.arg(4) ? dc_get(c.arg(4)) : nullptr; src && src->surface) {
+        ensure_surface(w);
+        i32 sx = src->org_x + (c.arg(5) ? gp<i32>(c.arg(5))[0] : 0), sy = src->org_y + (c.arg(5) ? gp<i32>(c.arg(5))[1] : 0);
+        for (i32 j = 0; j < std::min(cy, w->surf_h); ++j)
+            for (i32 i = 0; i < std::min(cx, w->surf_w); ++i)
+                if (sx + i >= 0 && sx + i < src->surface->width && sy + j >= 0 && sy + j < src->surface->height)
+                    w->surf[size_t(j) * w->surf_w + i] = src->surface->row(sy + j)[sx + i];
+    }
+    u32 fl = c.arg32(8);
+    w->colorkey = to_pixel(c.arg32(6) & 0xFFFFFF);
+    w->alpha = 255;
+    w->layered = 0x80 | 8 | ((fl & 1) ? 1 : 0);
+    if ((fl & 2) && c.arg(7)) {  // BLENDFUNCTION {op, flags, SourceConstantAlpha, AlphaFormat}
+        w->alpha = gp<u8>(c.arg(7))[2];
+        w->layered |= gp<u8>(c.arg(7))[3] & 1 ? 4 : 2;
+    }
+    damage(w);
+    return 1;
+}
+
+// NtUserSetWindowRgn(hwnd, hrgn, redraw)
+NTSYS(NtUserSetWindowRgn) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    auto r = get_region(c.arg(1));
+    damage(w);
+    w->has_shape = r != nullptr;
+    w->shape.clear();
+    if (r) w->shape.assign(r->rects.begin(), r->rects.end());
+    ++layout_generation();
+    damage(w);
+    return 1;
+}
+NTSYS(NtUserGetWindowRgnEx) {
+    Window* w = window(c.arg(0));
+    auto r = get_region(c.arg(1));
+    if (!w || !r || !w->has_shape) return 0;
+    r->rects.assign(w->shape.begin(), w->shape.end());
+    return r->rects.empty() ? 1 : r->rects.size() == 1 ? 2 : 3;
+}
+
+// ---- sounds and the like -----------------------------------------------------------
+
+NTSYS(NtUserMessageBeep) { return 1; }
+// NtUserFlashWindowEx(FLASHWINFO*): the shell shows it, on the window's button
+NTSYS(NtUserFlashWindowEx) {
+    if (!c.arg(0)) return 0;
+    Window* w = window(*gp<u64>(c.arg(0) + 8));
+    if (!w) return 0;
+    shell_event(*gp<u32>(c.arg(0) + 16) & 2 /*FLASHW_TRAY*/ ? kShellFlash : kShellRedraw, w);
+    return 1;
+}
+
+// NtUserGetControlBrush(hwnd, hdc, type message)
+NTSYS(NtUserGetControlBrush) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    Window* p = w->child() ? w->parent() : w->owner();
+    if (!p) p = w;
+    u64 r = send_message(c, p, c.arg32(2), c.arg(1), w->hwnd);
+    if (!r) r = def_window_proc(c, w, c.arg32(2), c.arg(1), w->hwnd);
+    return r;
+}
+// NtUserGetControlColor(hwndParent, hwnd, hdc, message)
+NTSYS(NtUserGetControlColor) {
+    Window *p = window(c.arg(0)), *w = window(c.arg(1));
+    if (!p || !w) return 0;
+    return send_message(c, p, c.arg32(3), c.arg(2), w->hwnd);
+}
+
+// NtUserGetComboBoxInfo(hwnd, COMBOBOXINFO*): the combo box answers for itself
+NTSYS(NtUserGetComboBoxInfo) {
+    Window* w = window(c.arg(0));
+    return w && c.arg(1) ? send_message(c, w, 0x164 /*CB_GETCOMBOBOXINFO*/, 0, c.arg(1)) : 0;
+}
+NTSYS(NtUserGetListBoxInfo) {
+    Window* w = window(c.arg(0));
+    return w ? send_message(c, w, 0x1B2 /*LB_GETLISTBOXINFO*/, 0, 0) : 0;
+}
+
+// NtUserDragDetect(hwnd, POINT): whether the pointer moves away before the button comes up
+NTSYS(NtUserDragDetect) {
+    Window* w = window(c.arg(0));
+    if (!w) return 0;
+    i32 x, y;
+    split_point(c.arg(1), x, y);
+    Queue& q = queue_of(w32(c).tid);
+    u64 h = w->hwnd;
+    set_capture(q, h);
+    bool drag = false;
+    while (window(h) && q.capture == h) {
+        Msg m;
+        if (!next_message(c, q, 0, 0x200, 0x20E, true, m)) {
+            wait_for_message(q);
+            continue;
+        }
+        if (m.message == 0x202) {
+            m.raw = true;
+            q.input.push_front(m);
+            break;
+        }
+        if (std::abs(m.x - x) > 4 || std::abs(m.y - y) > 4) {
+            drag = true;
+            break;
+        }
+    }
+    if (q.capture == h) set_capture(q, 0);
+    return drag;
+}
+
+// The one display. DISPLAY_DEVICEW: cb, name[32], description[128], flags, id[128], key[128]
+static void put_text(u64 at, std::u16string_view s, size_t room) {
+    size_t n = std::min(s.size(), room - 1);
+    std::memcpy(gp<void>(at), s.data(), n * 2);
+    *gp<u16>(at + n * 2) = 0;
+}
+// NtUserEnumDisplayDevices(PUNICODE_STRING adapter, index, DISPLAY_DEVICEW*, flags): the adapters, or
+// with a name the monitors on that one. EDD_GET_DEVICE_INTERFACE_NAME (1) asks for the monitor's interface as its id
+NTSYS(NtUserEnumDisplayDevices) {
+    u64 out = c.arg(2);
+    if (c.arg32(1) != 0 || !out) return 0xC0000001u;  // nothing more
+    bool monitor = c.arg(0) && *gp<u16>(c.arg(0)) != 0;
+    u32 cb = *gp<u32>(out);
+    put_text(out + 4, monitor ? u"\\\\.\\DISPLAY1\\Monitor0" : u"\\\\.\\DISPLAY1", 32);
+    if (cb >= 0x144) put_text(out + 0x44, monitor ? u"Generic PnP Monitor" : u"PocketNT Display", 128);
+    if (cb >= 0x148) *gp<u32>(out + 0x144) = monitor ? 3 : 5;  // active, attached / attached, primary
+    if (cb >= 0x248)
+        put_text(out + 0x148, !monitor ? u"ROOT\\DISPLAY" : c.arg32(3) & 1 ? kMonitorInterface : u"MONITOR\\Default_Monitor", 128);
+    if (cb >= 0x348) put_text(out + 0x248, u"", 128);
+    return 0;
+}
+
+// NtUserEnumDisplaySettings(PUNICODE_STRING, mode, DEVMODEW*, flags): mode -1 is the current one,
+// -2 the one in the registry; there is a single mode.
+NTSYS(NtUserEnumDisplaySettings) {
+    u64 dm = c.arg(2);
+    i32 mode = static_cast<i32>(c.arg32(1));
+    if (!dm || mode > 0) return 0xC0000001u;  // nothing more
+    if (*gp<u16>(dm + 0x44) < 0xBC) return 0xC0000023u;
+    std::memset(gp<void>(dm + 0x48), 0, 0xBC - 0x48);
+    put_text(dm, u"cdd", 32);
+    *gp<u16>(dm + 0x40) = 0x401;      // dmSpecVersion
+    *gp<u16>(dm + 0x42) = 0x401;      // dmDriverVersion
+    *gp<u16>(dm + 0x46) = 0;          // dmDriverExtra
+    *gp<u32>(dm + 0x48) = 0x7C0020;   // position, bits, width, height, flags, frequency
+    *gp<u16>(dm + 0xA6) = 96;         // dmLogPixels
+    *gp<u32>(dm + 0xA8) = 32;
+    *gp<u32>(dm + 0xAC) = static_cast<u32>(screen()->width);
+    *gp<u32>(dm + 0xB0) = static_cast<u32>(screen()->height);
+    *gp<u32>(dm + 0xB8) = 60;
+    return 0;
+}
+
+// NtUserEnumDisplayMonitors(hdc, RECT*, callback, data)
+NTSYS(NtUserEnumDisplayMonitors) {
+    HeapBlock r(sizeof(Rect));
+    *gp<Rect>(r.p) = desktop()->rect();
+    if (c.arg(1) && intersect(*gp<Rect>(c.arg(1)), desktop()->rect()).empty()) return 1;
+    if (windows_mobile()) {  // MinUser.dll calls it; for a 32-bit program wow64win.dll takes that over
+        constexpr u32 kClientMonitorEnumProc = 1;
+        const struct { u64 monitor, dc; Rect rect; u64 data, callback; } in = {the_monitor(), c.arg(0), *gp<Rect>(r.p), c.arg(3), c.arg(2)};
+        static_assert(sizeof in == 0x30);
+        std::vector<u8> out;
+        u32 more = 0;
+        if (nt_success(user_callback(c, kClientMonitorEnumProc, &in, sizeof in, &out)) && out.size() >= 4) std::memcpy(&more, out.data(), 4);
+        return more;
+    }
+    return guest_call(c, c.arg(2), {the_monitor(), c.arg(0), r.p, c.arg(3)});
+}
+
+NTSYS(NtUserGetDoubleClickTime) { return 500; }
+
+// NtUserSetWindowState / ClearWindowState(hwnd, flag): the high byte is a byte of the window's
+// state (styles included), from WND + 0x10; the low byte the bits.
+NTSYS(NtUserSetWindowState) {
+    Window* w = window(c.arg(0));
+    if (w && (c.arg32(1) >> 8 & 0xFF) < 0x10) w->f<u8>(0x10 + (c.arg32(1) >> 8 & 0xFF)) |= static_cast<u8>(c.arg32(1));
+    return w != nullptr;
+}
+NTSYS(NtUserClearWindowState) {
+    Window* w = window(c.arg(0));
+    if (w && (c.arg32(1) >> 8 & 0xFF) < 0x10) w->f<u8>(0x10 + (c.arg32(1) >> 8 & 0xFF)) &= static_cast<u8>(~c.arg32(1));
+    return w != nullptr;
+}
+// NtUserAlterWindowStyle(hwnd, mask, style)
+NTSYS(NtUserAlterWindowStyle) {
+    Window* w = window(c.arg(0));
+    if (w) w->style() = (w->style() & ~c.arg32(1)) | (c.arg32(2) & c.arg32(1));
+    return w != nullptr;
+}
+NTSYS(NtUserSetThreadState) { return 0; }
+NTSYS(NtUserInheritWindowMonitor) { return 1; }  // there is one
+
+NTSYS(NtUserRegisterLPK) { return 1; }
+NTSYS(NtUserModifyUserStartupInfoFlags) { return 1; }
+NTSYS(NtUserSetMsgBox) { return 1; }
+NTSYS(NtUserChangeWindowMessageFilter) { return 1; }
+NTSYS(NtUserChangeWindowMessageFilterEx) { return 1; }  // every process has the same integrity
+NTSYS(NtUserTraceLoggingSendMixedModeTelemetry) { return 0; }
+
+
+// Every window is at 96 DPI and nothing changes that. A phone's panel has more, and only NtUserGetDpiForMonitor says
+// so. (Windows also shows programs that know nothing of DPI a screen as large as it would be at 96. Here they see all
+// pixels, as everybody does, so what else tells of DPI keeps to 96.)
+NTSYS(NtUserIsWindowBroadcastingDpiToChildren) { return 0; }
+NTSYS(NtUserIsChildWindowDpiMessageEnabled) { return 0; }
+// What the process says about DPI; 0x6010 = unaware at 96 DPI, on the phone 0x10. The last four bits are 1 when it knows
+// the system's DPI, 2 the monitor's. It changes what programs read back and the DPI of the panel.
+static u32 g_dpi_context = 0;
+static bool g_dpi_set = false;
+u32 process_dpi_context() { return g_dpi_set ? g_dpi_context : windows_mobile() ? 0x10 : 0x6010; }
+NTSYS(NtUserGetProcessDpiAwarenessContext) { return process_dpi_context(); }
+
+// NtUserGetDpiForMonitor(hmonitor, type, *dpiX, *dpiY). Type 0 is the DPI to draw at, 1 the one that has a point look
+// as large as on a desk, 2 that of the glass.
+NTSYS(NtUserGetDpiForMonitor) {
+    const u32 type = c.arg32(1);
+    if (type > 2 || !c.arg(2) || !c.arg(3)) {
+        set_last_error(c, 87);  // ERROR_INVALID_PARAMETER
+        return 0;
+    }
+    u32 dpi[2] = {96, 96};
+    if (windows_mobile()) {
+        const Panel& p = panel();
+        const bool aware = process_dpi_context() & 3;  // who is not sees all of them as if the first were 96
+        for (int i : {0, 1}) {
+            dpi[i] = type == 0 ? 96 * p.scale / 100 : type == 1 ? p.angular_dpi[i] : p.dpi[i];
+            if (!aware) dpi[i] = dpi[i] * 100 / p.scale;
+        }
+    }
+    *gp<u32>(c.arg(2)) = dpi[0];
+    *gp<u32>(c.arg(3)) = dpi[1];
+    return 1;
+}
+
+// NtUserSetProcessDpiAwarenessContext(context, flags): once per process
+NTSYS(NtUserSetProcessDpiAwarenessContext) {
+    if (g_dpi_set) {
+        set_last_error(c, 5);
+        return 0;
+    }
+    g_dpi_context = c.arg32(0);
+    g_dpi_set = true;
+    return 1;
+}
+
+NTSYS(NtUserIsNonClientDpiScalingEnabled) { return 0; }
+NTSYS(NtUserGetActiveProcessesDpis) {  // (count of what follows, *u32): one, 96
+    return 0;
+}
+NTSYS(NtUserThreadMessageQueueAttached) { return 0; }
+
+NTSYS(NtUserRegisterTouchHitTestingWindow) { return 1; }
+NTSYS(NtUserSetGestureConfig) { return 1; }
+// (hwnd, POINT*): everything is at 96 DPI
+NTSYS(NtUserPhysicalToLogicalDpiPointForWindow) { return window(c.arg(0)) != nullptr; }
+NTSYS(NtUserLogicalToPhysicalDpiPointForWindow) { return window(c.arg(0)) != nullptr; }
+NTSYS(NtUserCompositionInputSinkLuidFromPoint) { return 0; }  // there are none
+NTSYS(NtUserSetWindowCompositionAttribute) { return 1; }
+// NtUserGetWindowCompositionAttribute(hwnd, {u32 attribute; void* data@8; u64 size@0x10}): 1 is whether
+// the frame is drawn for the program, which it is; 5 where the caption buttons are, in the window; the
+// rest are at their defaults.
+NTSYS(NtUserGetWindowCompositionAttribute) {
+    Window* w = window(c.arg(0));
+    if (!w || !c.arg(1)) return 0;
+    u32 what = *gp<u32>(c.arg(1));
+    u64 data = *gp<u64>(c.arg(1) + 8), size = *gp<u64>(c.arg(1) + 0x10);
+    if (!data || size < 4 || size > 0x1000) return 0;
+    std::memset(gp<void>(data), 0, size);
+    if (what == 1) *gp<u32>(data) = 1;
+    if (what == 5 && size >= sizeof(Rect)) {
+        Rect all{};
+        for (u32 hit : {20u, 9u, 8u}) all = unite(all, button_rect(w, hit));
+        if (!all.empty()) *gp<Rect>(data) = offset(all, -w->rect().left, -w->rect().top);
+    }
+    return 1;
+}
+
+// NtUserGetTopLevelWindow(hwnd): the window it is in, itself if it has no parent
+NTSYS(NtUserGetTopLevelWindow) {
+    Window* w = window(c.arg(0));
+    while (w && (w->style() & 0x40000000)) w = w->parent();
+    return w ? w->hwnd : 0;
+}
+
+// NtUserCreateActivationObject(hwnd, id*, id*, flags): what a XAML program's core window asks for. It keeps
+// the two numbers, which only have to be unlike any others.
+NTSYS(NtUserCreateActivationObject) {
+    static std::atomic<u64> next{0x100};
+    const u64 process = static_cast<u64>(::getpid()) << 32;
+    if (c.arg(1)) *gp<u64>(c.arg(1)) = process | next++;
+    if (c.arg(2)) *gp<u64>(c.arg(2)) = process | next++;
+    return 1;
+}
+NTSYS(NtUserEnableMouseInPointerForWindow) { return 1; }
+
+// NtUserConsoleControl(what, info, size): what a console host tells of its window: the caret, the foreground,
+// which program the window belongs to. Nothing here depends on it.
+NTSYS(NtUserConsoleControl) { return st::SUCCESS; }
+
+}  // namespace pn::win32k

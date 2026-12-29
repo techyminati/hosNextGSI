@@ -1,0 +1,220 @@
+// Window hooks: SetWindowsHookEx, the chains, and calling them. A hook is called on the thread
+// the thing happens to, through user32's dispatchers, which also build the CWPSTRUCTs.
+//
+// Hooks are only called on threads of the process that set them; no DLL is carried into other programs. The low-level ones (WH_KEYBOARD_LL, WH_MOUSE_LL) are accepted and not called.
+#include <algorithm>
+#include <cstring>
+
+#include "../boot.hpp"
+#include "../log.hpp"
+#include "../nls.hpp"
+#include "../syscall.hpp"
+#include "window.hpp"
+
+namespace pn::win32k {
+
+namespace {
+
+struct WindowHook {
+    u32 id, owner, tid, pid;  // tid 0: every thread of the process
+    i32 type;
+    bool ansi;
+    u64 proc;
+};
+struct WindowHooks {
+    svector<WindowHook> v;  // the newest last
+    u32 next = 1;
+    std::atomic<u32> version{1};
+};
+WindowHooks& hooks() { return shared_state<WindowHooks>(SLOT_WINDOW_HOOKS); }
+
+constexpr u32 bit(i32 type) { return 1u << (type + 1); }
+constexpr u64 handle_of(u32 id) { return 0x470000ull + id; }
+
+// The hook that comes after `after` in the thread's chain (0: the first). The thread's own come
+// first, then those for all threads; of each kind the newest first.
+const WindowHook* next_in_chain(u32 tid, i32 type, u32 after) {
+    auto& v = hooks().v;
+    bool global = false, found = !after;
+    if (after)
+        for (auto& h : v)
+            if (h.id == after) global = !h.tid;
+    for (int pass = global; pass < 2; ++pass)
+        for (size_t i = v.size(); i--;) {
+            const WindowHook& h = v[i];
+            if (h.type != type || (h.tid == 0) != (pass == 1) || (h.tid && h.tid != tid) || h.pid != current_pid()) continue;
+            if (found || (pass > static_cast<int>(global)) || h.id < after) return &h;
+        }
+    return nullptr;
+}
+
+// CBTACTIVATESTRUCT and the rest are the same for both kinds of hook; the strings of a window
+// being made are not.
+struct AnsiCreate {
+    u64 at = 0;
+    HeapBlock text[2];
+    CreateStruct cs;
+    struct { u64 cs, after; } cbt;
+    explicit AnsiCreate(u64 lp) {
+        cs = *gp<CreateStruct>(*gp<u64>(lp));
+        u64* names[2] = {&cs.lpszName, &cs.lpszClass};
+        for (int i = 0; i < 2; ++i) {
+            if (*names[i] < 0x10000 || *gp<u16>(*names[i]) == 0xFFFF) continue;
+            std::string s = cp_from_utf16(g_config.acp, std::u16string(gp<char16_t>(*names[i])));
+            text[i].alloc(s.size() + 1);
+            std::memcpy(gp<void>(text[i].p), s.c_str(), s.size() + 1);
+            *names[i] = text[i].p;
+        }
+        cbt = {reinterpret_cast<u64>(&cs), *gp<u64>(lp + 8)};
+        at = reinterpret_cast<u64>(&cbt);
+    }
+};
+
+// What a hook is called with; for the two about window procedures, a message.
+struct HookCall {
+    u32 code = 0;
+    u64 wp = 0, lp = 0;
+    u64 pwnd = 0, result = 0;
+};
+
+u64 call_one(Call& c, const WindowHook& h, const HookCall& a) {
+    W32Thread& t = w32(c);
+    const i32 type = h.type;
+    struct {
+        u64 first;
+        u32 second, pad;
+        u64 third, fourth, extra, pfn;
+    } in{};
+    if (type == WH_CALLWNDPROC || type == WH_CALLWNDPROCRET)
+        in = {a.pwnd, a.code, 0, a.wp, a.lp, h.proc, client_pfn(c, type == WH_CALLWNDPROC ? PFN_HookCwp : PFN_HookCwpRet, h.ansi)};
+    else
+        in = {(a.code & 0xFFFF) | u32(type) << 16, static_cast<u32>(a.wp), 0, a.lp, h.proc, 0, client_pfn(c, PFN_DispatchHook, h.ansi)};
+    std::unique_ptr<AnsiCreate> ansi;
+    if (type == WH_CBT && a.code == HCBT_CREATEWND && h.ansi) {
+        ansi = std::make_unique<AnsiCreate>(a.lp);
+        in.third = ansi->at;
+    }
+    const u64 info = c.th->teb + ci::Teb;
+    const u32 before = t.hook;
+    const u64 before_lp = t.hook_lp, current = *gp<u64>(info + ci::phkCurrent), result = *gp<u64>(info + ci::hookResult);
+    t.hook = h.id;
+    t.hook_lp = ansi ? a.lp : 0;
+    *gp<u64>(info + ci::phkCurrent) = info;  // CallNextHookEx only looks whether there is one
+    if (type == WH_CALLWNDPROCRET) *gp<u64>(info + ci::hookResult) = a.result;
+    std::vector<u8> out;
+    NTSTATUS s = user_callback(c, CB_fnDWORD, &in, sizeof in, &out);
+    t.hook = before;
+    t.hook_lp = before_lp;
+    *gp<u64>(info + ci::phkCurrent) = current;
+    *gp<u64>(info + ci::hookResult) = result;
+    if (!nt_success(s)) PN_INFO("[win32k] hook %d: callback failed (0x%x)", type, s);
+    u64 r = 0;
+    if (out.size() >= 8) std::memcpy(&r, out.data(), 8);
+    return r;
+}
+
+u64 call_next(Call& c, const HookCall& a, i32 only = -100) {
+    W32Thread& t = w32(c);
+    auto& v = hooks().v;
+    auto it = std::find_if(v.begin(), v.end(), [&](const WindowHook& h) { return h.id == t.hook; });
+    if (!t.hook || it == v.end() || (only != -100 && it->type != only)) return 0;
+    const WindowHook* n = next_in_chain(t.tid, it->type, t.hook);
+    if (!n) return 0;
+    WindowHook h = *n;
+    return call_one(c, h, a);
+}
+
+u64 first_hook(Call& c, i32 type, const HookCall& a) {
+    const WindowHook* n = next_in_chain(w32(c).tid, type, 0);
+    if (!n) return 0;
+    WindowHook h = *n;  // the hook may be gone when it returns
+    return call_one(c, h, a);
+}
+
+void changed() { ++hooks().version; }
+
+u64 add_hook(Call& c, i32 type, u64 proc, u32 tid, bool ansi) {
+    if (type < WH_MSGFILTER || type > WH_MOUSE_LL || !proc) {
+        set_last_error(c, proc ? 1426 /*ERROR_INVALID_HOOK_FILTER*/ : 1427 /*ERROR_INVALID_FILTER_PROC*/);
+        return 0;
+    }
+    W32Thread& t = w32(c);
+    WindowHooks& all = hooks();
+    all.v.push_back(WindowHook{all.next++, t.tid, tid, static_cast<u32>(current_pid()), type, ansi, proc});
+    changed();
+    PN_TRACE("    hook %d for thread %u", type, tid);
+    return handle_of(all.v.back().id);
+}
+
+}  // namespace
+
+void update_hooks(W32Thread& t) {
+    if (!session_has(SLOT_WINDOW_HOOKS)) return;
+    WindowHooks& all = hooks();
+    u32 version = all.version.load(std::memory_order_acquire);
+    if (t.hooks_seen == version) return;
+    UserGuard g;
+    t.hooks_seen = version;
+    t.hooks = 0;
+    for (const WindowHook& h : all.v)
+        if (h.pid == current_pid() && (!h.tid || h.tid == t.tid)) t.hooks |= bit(h.type);
+    // user32 sends messages past the kernel as long as no hook wants them.
+    *gp<u32>(t.teb + ci::Teb + ci::fsHooks) = t.hooks;
+}
+
+bool hooked(Call& c, i32 type) { return (w32(c).hooks & bit(type)) != 0; }
+
+u64 call_hooks(Call& c, i32 type, u32 code, u64 wp, u64 lp) {
+    return hooked(c, type) ? first_hook(c, type, HookCall{code, wp, lp}) : 0;
+}
+
+void call_message_hooks(Call& c, i32 type, Window* w, u32 msg, u64 wp, u64 lp, u64 result) {
+    if (hooked(c, type)) first_hook(c, type, HookCall{msg, wp, lp, w->pwnd, result});
+}
+
+u64 next_message_hook(Call& c, i32 type, Window* w, u32 msg, u64 wp, u64 lp) {
+    return call_next(c, HookCall{msg, wp, lp, w->pwnd, *gp<u64>(c.th->teb + ci::Teb + ci::hookResult)}, type);
+}
+
+void window_hooks_gone(u32 tid) {
+    if (!session_has(SLOT_WINDOW_HOOKS)) return;
+    if (std::erase_if(hooks().v, [&](const WindowHook& h) { return h.owner == tid || h.tid == tid; })) changed();
+}
+
+// NtUserSetWindowsHookEx(hmod, module's name, tid, type, proc, flags: 2 ANSI) -> hook
+NTSYS(NtUserSetWindowsHookEx) { return add_hook(c, static_cast<i32>(c.arg32(3)), c.arg(4), c.arg32(2), (c.arg32(5) & 2) != 0); }
+
+// NtUserSetWindowsHookAW(type, proc, flags): the old form, for the calling thread
+NTSYS(NtUserSetWindowsHookAW) { return add_hook(c, static_cast<i32>(c.arg32(0)), c.arg(1), w32(c).tid, (c.arg32(2) & 2) != 0); }
+
+NTSYS(NtUserUnhookWindowsHookEx) {
+    if (!std::erase_if(hooks().v, [&](const WindowHook& h) { return handle_of(h.id) == c.arg(0) && h.pid == static_cast<u32>(current_pid()); })) {
+        set_last_error(c, 1404);  // ERROR_INVALID_HOOK_HANDLE
+        return 0;
+    }
+    changed();
+    return 1;
+}
+
+// NtUserUnhookWindowsHook(type, proc)
+NTSYS(NtUserUnhookWindowsHook) {
+    if (!std::erase_if(hooks().v, [&](const WindowHook& h) { return h.type == static_cast<i32>(c.arg32(0)) && h.proc == c.arg(1) && h.owner == w32(c).tid; }))
+        return 0;
+    changed();
+    return 1;
+}
+
+// NtUserCallNextHookEx(code, wParam, lParam, ansi)
+NTSYS(NtUserCallNextHookEx) {
+    u64 wide = w32(c).hook_lp;  // the strings as the next hook may want them
+    return call_next(c, HookCall{c.arg32(0), c.arg(1), wide ? wide : c.arg(2)});
+}
+
+// NtUserCallMsgFilter(MSG*, code): a program's own loop shows a message to the filters
+NTSYS(NtUserCallMsgFilter) { return call_message_filter(c, c.arg32(1), c.arg(0)); }
+
+bool call_message_filter(Call& c, u32 code, u64 msg) {
+    return call_hooks(c, WH_SYSMSGFILTER, code, 0, msg) || call_hooks(c, WH_MSGFILTER, code, 0, msg);
+}
+
+}  // namespace pn::win32k
