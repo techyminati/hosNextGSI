@@ -1,0 +1,2 @@
+# Machine definition "msh": all partitions, including /data, are mounted by msh-boot before init starts.
+/dev/msh/misc /misc none none nofail

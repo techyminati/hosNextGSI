@@ -1,0 +1,1 @@
+ohos.boot.hardware=msh ohos.boot.sn=0 ohos.boot.mode=normal ohos.boot.reboot_reason=AP_S_COLDBOOT ohos.boot.root_package=true ohos.boot.msh_zone=UTC
