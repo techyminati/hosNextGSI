@@ -3,13 +3,15 @@
 """Host test of wingsi-setup with a flaky local server and a fake pntsetup.
 
 usage: setup_test.py [BINARY]   (without BINARY it is built with clang++)
+W10M_PACK names WinDroid's w10m-pack, built for this computer, to test with it as well.
 """
-import hashlib, http.server, os, pathlib, signal, subprocess, sys, tempfile, threading, time, unittest
+import hashlib, http.server, os, pathlib, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 DATA = os.urandom(300_000)
 SHA = hashlib.sha256(DATA).hexdigest()
 BINARY = None
+PACKER = os.environ.get("W10M_PACK")
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -56,6 +58,16 @@ echo new > "$4/Windows/System32/ntdll.dll"
 echo total 10
 echo done 10
 echo ok
+"""
+
+
+FAKE_PACKER = """#!/bin/sh
+[ "$1" = unpack ] && [ "$4" = --update ] && [ "$5" = --progress ] || { echo "e wrong arguments"; exit 1; }
+echo "p 0 0 update checking"
+mkdir -p "$3/c/Windows/System32" && echo phone > "$3/c/Windows/System32/ntdll.dll"
+echo "p 5 10 unpack files"
+echo id > "$3/.w10m-image"
+echo "d unpack: 1 files"
 """
 
 
@@ -135,6 +147,74 @@ class SetupTest(unittest.TestCase):
         out, _ = p.communicate(timeout=10)
         self.assertEqual(p.returncode, 1)
         self.assertIn("error stopped", out)
+
+
+    # ---- Windows 10 Mobile: from a file, with WinDroid's unpacker or a stand-in for it
+
+    def pack(self, real):
+        """Puts an unpacker into bin/mobile, and a windows.w10p into the download folder."""
+        (self.bin / "mobile").mkdir(exist_ok=True)
+        (self.dir / "download").mkdir(exist_ok=True)
+        tool, pack = self.bin / "mobile/w10m-pack", self.dir / "download/windows.w10p"
+        if real:
+            shutil.copy(PACKER, tool)
+            drive = pathlib.Path(self.tmp.name) / "drive"
+            (drive / "c/Windows/System32").mkdir(parents=True, exist_ok=True)
+            (drive / "c/Windows/System32/ntdll.dll").write_bytes(b"phone" * 9000)
+            (drive / "security.bin").write_bytes(b"rights")
+            subprocess.check_call([tool, "pack", drive, pack, "--codec", "lzma"], stdout=subprocess.DEVNULL)
+        else:
+            tool.write_text(FAKE_PACKER)
+            tool.chmod(0o755)
+            pack.write_bytes(b"x" * 100 + (100).to_bytes(8, "little") + bytes(40) + b"W10MPAK1")
+        return pack
+
+    def run_mobile(self):
+        return subprocess.run([BINARY, "-dir", str(self.dir), "-bin", str(self.bin), "-target", "mobile"],
+                              capture_output=True, text=True, timeout=60)
+
+    def mobile(self, real):
+        self.pack(real)
+        r = self.run_mobile()
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1]), (0, "done"), r.stdout)
+        self.assertIn("step unpack\n", r.stdout)
+        self.assertTrue((self.dir / "mobile/c/Windows/System32/ntdll.dll").exists())
+        self.assertTrue((self.dir / "mobile/.w10m-image").exists())
+        # It stays until the first start is over, under the name that wingsi-boot looks for.
+        self.assertTrue((self.dir / "mobile.w10p").exists())
+        self.assertFalse((self.dir / "download/windows.w10p").exists())
+        # Again, over the one that is there: what the user has put there stays.
+        mine = self.dir / "mobile/c/mine.txt"
+        mine.write_text("mine")
+        self.pack(real)
+        self.assertEqual(self.run_mobile().returncode, 0)
+        self.assertEqual(mine.read_text(), "mine")
+
+    def test_mobile(self):
+        self.mobile(False)
+        self.assertIn("progress 5 10\n", (self.pack(False), self.run_mobile())[1].stdout)
+
+    def test_mobile_with_the_real_unpacker(self):
+        if not PACKER:
+            self.skipTest("W10M_PACK does not name one")
+        self.mobile(True)
+
+    def test_mobile_without_a_whole_file(self):
+        (self.dir / "download").mkdir()
+        self.assertIn("error there is no windows.w10p in", self.run_mobile().stdout)
+        whole = self.pack(False).read_bytes()
+        for wrong in (b"", b"short", whole[:-1], b"x" * 200, whole[:100] + b"\xff" * 8 + whole[108:]):
+            (self.dir / "download/windows.w10p").write_bytes(wrong)
+            r = self.run_mobile()
+            self.assertIn("error windows.w10p is not complete", r.stdout)
+            self.assertEqual(r.returncode, 1)
+        # What was there before is not touched, and the file can be replaced.
+        self.assertFalse((self.dir / "mobile.w10p").exists())
+
+    def test_mobile_tells_what_is_wrong(self):
+        self.pack(False)
+        (self.bin / "mobile/w10m-pack").write_text("#!/bin/sh\necho 'e not enough space: 1 MB are free'\nexit 1\n")
+        self.assertIn("error not enough space: 1 MB are free\n", self.run_mobile().stdout)
 
 
 if __name__ == "__main__":

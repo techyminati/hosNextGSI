@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// wingsi-setup: downloads Windows from Microsoft and installs it with pntsetup.
+// wingsi-setup: downloads Windows 11 from Microsoft and installs it with pntsetup, or installs
+// Windows 10 Mobile (-target mobile) from the file the user has put into the download folder.
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -15,6 +16,7 @@
 
 #include "download.h"
 #include "images.h"
+#include "mobile.h"
 
 namespace fs = std::filesystem;
 
@@ -105,7 +107,7 @@ bool tidy(const fs::path& dir) {
     return true;
 }
 
-// Runs pntsetup; each line of its output goes to line(). Its stderr goes to the log.
+// Runs a program; each line of its output goes to line(). Its stderr goes to the log.
 template <class F>
 bool run(const std::vector<std::string>& args, F line) {
     std::vector<char*> argv;
@@ -184,6 +186,40 @@ void programs(const fs::path& root) {
     }
 }
 
+// Windows 10 Mobile. WinDroid's unpacker does the work, and goes on where it was interrupted. What
+// is installed already is brought to the state of the pack, and keeps what is the user's.
+int mobile(const fs::path& base, const std::string& bin) {
+    std::error_code ec;
+    const fs::path given = base / "download" / kPackName, pack = base / "mobile.w10p";
+    if (present(given)) {
+        if (!fs::is_regular_file(fs::symlink_status(given, ec))) die(std::string(kPackName) + " is not a file");
+        if (access(given.c_str(), R_OK) != 0) die("cannot read " + given.string());
+        if (!whole_pack(given)) die(std::string(kPackName) + " is not complete, or is not an image of Windows 10 Mobile");
+        // Its place for each start until the first one is over (rootdir/wingsi-boot.sh).
+        if (!move(given, pack)) die("cannot rename " + given.string());
+    }
+    if (!present(pack)) die(std::string("there is no ") + kPackName + " in " + (base / "download").string());
+    say("step unpack");
+    std::string why = "unpacking failed, see tmp/setup.log";
+    // "p done total work stage": how much there is to do shows only after everything was looked at.
+    const bool ok = run({bin + "/mobile/w10m-pack", "unpack", pack.string(), (base / "mobile").string(), "--update", "--progress"},
+                        [&](const std::string& l) {
+        unsigned long long n = 0, total = 0;
+        char work[32] = "", stage[32] = "";
+        if (std::sscanf(l.c_str(), "p %llu %llu %31s %31s", &n, &total, work, stage) == 4) {
+            if (std::strcmp(stage, "checking") != 0 && total) say("progress " + std::to_string(n) + " " + std::to_string(total));
+        } else if (l.rfind("e ", 0) == 0) {
+            why = l.substr(2);
+        } else {
+            note(l);
+        }
+    });
+    if (!ok || g_stop) die(why);
+    if (!installed(base / "mobile/c")) die("the new Windows has no ntdll.dll");
+    say("done");
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -209,13 +245,14 @@ int main(int argc, char** argv) {
     const Image* image = nullptr;
     for (const Image& i : kImages)
         if (target == i.key) image = &i;
-    if (dir.empty() || bin.empty() || !image) die("usage: wingsi-setup -dir DIR -bin BIN -target LANG [-url URL] [-download-only]");
-    if (url.empty()) {
+    const bool phone = target == "mobile";
+    if (dir.empty() || bin.empty() || (!image && !phone)) die("usage: wingsi-setup -dir DIR -bin BIN -target LANG|mobile [-url URL] [-download-only]");
+    if (url.empty() && image) {
         if (!sha.empty() || size) die("-sha256 and -size need -url");
         url = image->url;
     }
     // Another URL for the same file is still checked against the table, unless a test says otherwise.
-    if (sha.empty()) {
+    if (sha.empty() && image) {
         sha = image->sha256;
         size = image->size;
     }
@@ -232,6 +269,7 @@ int main(int argc, char** argv) {
         if (ec) die("cannot make " + (base / d).string() + ": " + ec.message());
     }
     g_log = (base / "tmp/setup.log").string();
+    if (phone) return mobile(base, bin);
     if (!present(root) && present(old) && !move(old, root)) die("cannot restore the old Windows");
 
     const std::string esd = (base / "download" / (target + ".esd")).string(), part = esd + ".part";
