@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// What HarmonyOS is told about the phone: the files its drivers and the runtime read.
+cc_binary {
+    name: "hosnext-guest",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        // The kernel's netlink macros compare signed with unsigned.
+        "-Wno-sign-compare",
+    ],
+    srcs: [
+        "follow.cpp",
+        "main.cpp",
+        "network.cpp",
+        "prepare.cpp",
+    ],
+    shared_libs: ["libsqlite"],
+}
+
+cc_test_host {
+    name: "hosnext_guest_test",
+    srcs: ["guest_test.cpp"],
+    gtest: false,
+}
