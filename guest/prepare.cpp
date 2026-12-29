@@ -256,6 +256,40 @@ void cable(const Container& c, const std::string& serial) {
     }
 }
 
+// HarmonyOS' init may leave the folders of the apps' signing profiles so that not even their owner
+// may enter them. Root does not mind; an ordinary user, as here, then cannot install apps.
+void profiles(const Container& c) {
+    const std::string service = c.root + "/data/service/el1/public";
+    if (!isDirectory(service)) return;
+    auto open = [](const fs::path& p) {
+        std::error_code error;
+        const fs::file_status s = fs::symlink_status(p, error);
+        if (error || fs::is_symlink(s)) return;
+        fs::permissions(p,
+                        fs::is_directory(s) ? fs::perms::owner_all
+                                            : fs::perms::owner_read | fs::perms::owner_write,
+                        fs::perm_options::add, error);
+    };
+    open(service);
+    for (const char* name : {"/profiles", "/profiles/debug", "/profiles/release"}) {
+        makeDirs(service + name);
+        open(service + name);
+    }
+    for (const char* name : {"/profiles/debug", "/profiles/release"}) {
+        std::error_code error;
+        for (fs::directory_iterator i(service + name, error), end; !error && i != end;
+             i.increment(error)) {
+            open(i->path());
+            if (i->is_symlink(error) || !i->is_directory(error)) continue;
+            std::error_code inner;
+            for (fs::directory_iterator k(i->path(), inner), none; !inner && k != none;
+                 k.increment(inner)) {
+                open(k->path());
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int prepare(const Container& c, const std::string& kind) {
@@ -269,6 +303,7 @@ int prepare(const Container& c, const std::string& kind) {
         return 1;
     }
     folders(c);
+    profiles(c);
     std::string serial = trim(readFile(c.base + "/serial"));
     if (!validSerial(serial)) {
         serial = newSerial();
