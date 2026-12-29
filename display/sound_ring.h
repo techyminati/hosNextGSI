@@ -17,6 +17,7 @@ struct Ring {
     DRing* r = nullptr;
     u8* samples = nullptr;
     u32 frameBytes = 0, rate = 0;
+    u32 cap = 0;  // of its own: HarmonyOS can write to DRing, and this side runs as root
     // Playing only: what HarmonyOS writes at a time, and the bounds of what it keeps ready.
     u32 part = 0, least = 0, most = 0;
     u32 skips = 0, dry = 0;
@@ -72,9 +73,9 @@ inline bool takeSound(Ring& q, void* out, u32 frames) {
     if (q.on) {
         q.calm += frames;
         while (want && have) {
-            const u32 at = rd % r->cap;
+            const u32 at = rd % q.cap;
             u32 n = want < have ? want : have;
-            if (n > r->cap - at) n = r->cap - at;
+            if (n > q.cap - at) n = q.cap - at;
             memcpy(to, q.samples + size_t(at) * q.frameBytes, size_t(n) * q.frameBytes);
             to += size_t(n) * q.frameBytes;
             rd += n, want -= n, have -= n;
@@ -97,11 +98,12 @@ inline void putSound(Ring& q, const void* in, u32 frames) {
     DRing* r = q.r;
     const u8* from = static_cast<const u8*>(in);
     u32 wr = r->wr;
-    const u32 room = r->cap - (wr - __atomic_load_n(&r->rd, __ATOMIC_ACQUIRE));
+    const u32 waiting = wr - __atomic_load_n(&r->rd, __ATOMIC_ACQUIRE);
+    const u32 room = waiting < q.cap ? q.cap - waiting : 0;
     u32 left = frames < room ? frames : room;
     while (left) {
-        const u32 at = wr % r->cap;
-        const u32 n = left < r->cap - at ? left : r->cap - at;
+        const u32 at = wr % q.cap;
+        const u32 n = left < q.cap - at ? left : q.cap - at;
         memcpy(q.samples + size_t(at) * q.frameBytes, from, size_t(n) * q.frameBytes);
         from += size_t(n) * q.frameBytes;
         wr += n, left -= n;

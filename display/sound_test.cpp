@@ -25,7 +25,7 @@ struct Test {
         ring.rate = 100;
         ring.part = part;
         ring.least = part * 3;
-        ring.most = cap;
+        ring.most = ring.cap = cap;
     }
     void write(uint16_t first, u32 n) {
         for (u32 i = 0; i < n; i++) samples[(header.wr + i) % header.cap] = uint16_t(first + i);

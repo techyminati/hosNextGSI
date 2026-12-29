@@ -177,7 +177,7 @@ std::unique_ptr<Sound> Sound::open(int s, DMsg m) {
         if (memory != MAP_FAILED) {
             q.r = static_cast<DRing*>(memory);
             q.samples = static_cast<u8*>(memory) + kSamplesAt;
-            q.r->cap = cap;
+            q.r->cap = q.cap = cap;
             q.r->fill = q.least;
             e = state->start(m, mic);
         }
