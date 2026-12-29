@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Runs hosnext-boot on a computer, with stand-ins for what it starts, and checks what it gives
-# PocketNT and what it does to its data.
+# Runs hosnext-boot on a computer, with stand-ins for what it starts, and checks what it starts,
+# what it leaves in the container and what it reports.
 here=$(cd "$(dirname "$0")" && pwd)
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
@@ -9,109 +9,132 @@ failed=0
 fail() { echo "FAIL: $*"; failed=1; }
 stub() { cat >"$1"; chmod 755 "$1"; }
 
-mkdir -p "$t/bin" "$t/sys/bin/hosnext/mobile" "$t/sys/etc/hosnext/guest" "$t/data"
-for f in pntshell.exe pntd3d.dll pntd3d64.dll pntd3d32.dll pntaudio.dll pntaudio64.dll pntaudio32.dll pntsxs.dll pntsxs64.dll \
-    pntsxs32.dll; do
-    echo "new $f" >"$t/sys/etc/hosnext/guest/$f"
-done
-stub "$t/bin/getprop" <<X
+D=$t/data E=$t/sys
+mkdir -p "$t/bin" "$E/bin/hosnext" "$D"
+stub "$t/bin/getprop" <<'X'
 #!/bin/sh
-case \$1 in persist.hosnext.gpu) echo "\$GPU" ;; persist.hosnext.system) echo "\$SYSTEM" ;; esac
+case $1 in persist.hosnext.system) echo "$SYSTEM" ;; esac
 X
 stub "$t/bin/setprop" <<X
 #!/bin/sh
 echo "\$*" >>"$t/props"
 X
-stub "$t/sys/bin/hosnext-display" <<X
+stub "$E/bin/hosnext-setup" <<X
 #!/bin/sh
-case \$1 in --print-size) echo 1080x2340 ;; --print-dpi) echo 170 ;; esac
+echo "\$*" >>"$t/setup"
+exit \${SETUP_STATUS:-0}
 X
-stub "$t/sys/bin/hosnext/pocketnt" <<X
+stub "$E/bin/hosnext-guest" <<X
 #!/bin/sh
-printf '%s|' "\$@" >"$t/args"
-env >"$t/env"
-exit 7
+echo "\$*" >>"$t/guest"
+exit \${GUEST_STATUS:-0}
 X
-sed 's/exit 7/exit 9/; s/args/margs/; s/env"/menv"/' "$t/sys/bin/hosnext/pocketnt" >"$t/sys/bin/hosnext/mobile/pocketnt"
-chmod 755 "$t/sys/bin/hosnext/mobile/pocketnt"
-stub "$t/sys/bin/hosnext/mobile/w10m-pack" <<X
+# msh -d ROOT: records how it was started, writes the magic (bytes 01..08) to the arena, sleeps and
+# ends with the status in $t/status (43 by default). $t/die: ends at once, before any magic. Read
+# from files, as boot runs it with a clean environment.
+stub "$E/bin/hosnext/msh" <<X
 #!/bin/sh
-echo "\$*" >>"$t/packs"
-[ ! -e "$t/bad" ] || exit 1
-mkdir -p "\$3/c/Windows/System32/config" && echo id >"\$3/.w10m-image"
-case "\$*" in *--repair*) rm -f "\$3/c/Windows/System32/config/POCKETNT.JOURNAL" ;; esac
+echo "\$*" >>"$t/msh"
+printf 'PATH=%s LEAK=%s\n' "\$PATH" "\${LEAK-unset}" >>"$t/msh.env"
+[ ! -e "$t/die" ] || exit 5
+dir=\${2%/root}
+printf '\001\002\003\004\005\006\007\010' >"\$dir/run/arena"
+sleep 1
+exit \$(cat "$t/status" 2>/dev/null || echo 43)
 X
-echo 'MemTotal:        7800000 kB' >"$t/meminfo"
-windows() { mkdir -p "$1/Windows/System32" "$1/Windows/SysWOW64" && echo x >"$1/Windows/System32/ntdll.dll"; }
-boot() { rm -f "$t/props"; PATH=$t/bin:$PATH HOSNEXT_DATA=$t/data HOSNEXT_SYSTEM=$t/sys \
-    HOSNEXT_MEMINFO=$t/meminfo SYSTEM=$SYSTEM GPU=$GPU sh "$here/hosnext-boot.sh"; }
-R=$t/data/rootfs
 
-windows "$R"
-echo old >"$R/Windows/System32/pntshell.exe"
-boot
-[ "$(cat "$t/args")" = "--root|$R|--log|$t/data/tmp/pocketnt.log|-v|--no-console|--session|hosnext.session|" ] ||
-    fail "arguments: $(cat "$t/args")"
-grep -qx POCKETNT_SCREEN_SIZE=1080x2340 "$t/env" || fail "the screen's size"
-grep -qx POCKETNT_DPI=170 "$t/env" || fail "the DPI"
-grep -q ^POCKETNT_GPU= "$t/env" && fail "the GPU is off"
-grep -q '^hosnext.ended 7:' "$t/props" || fail "the status: $(cat "$t/props")"
-[ "$(cat "$R/Windows/System32/pntshell.exe")" = "new pntshell.exe" ] || fail "the shell is not updated"
-[ "$(cat "$R/Windows/SysWOW64/pntd3d.dll")" = "new pntd3d32.dll" ] || fail "the 32-bit driver"
-[ "$(cat "$R/Windows/SysWOW64/pntsxs.dll")" = "new pntsxs32.dll" ] || fail "the 32-bit assemblies"
+# One boot. The container is installed, unless the test removes it. Environment: SYSTEM (the
+# persist property), and the per-test variables.
+boot() {
+    rm -f "$t/props" "$t/msh" "$t/msh.env" "$t/setup" "$t/guest"
+    PATH=$t/bin:$PATH HOSNEXT_DATA=$D HOSNEXT_SYSTEM=$E SYSTEM=$SYSTEM \
+        sh "$here/hosnext-boot.sh"
+}
+reset() {
+    rm -rf "$D/phone" "$D/tmp"
+    mkdir -p "$D/phone/run" "$D/phone/root/dev/msh" "$D/tmp"
+    touch "$D/phone/installed"
+    rm -f "$t/die" "$t/status"
+    unset SYSTEM SETUP_STATUS GUEST_STATUS LEAK
+    SYSTEM=
+    export LEAK=leaked
+}
+C=$D/phone
 
-# Options, variables and no GPU; the last log is kept.
-printf -- '--iso\n/a b.iso' >"$t/data/pocketnt.args"
-printf '# no\nPOCKETNT_STACK=x y\n' >"$t/data/environment"
-GPU=0 boot
-grep -qF '|--iso|/a b.iso|' "$t/args" || fail "more arguments: $(cat "$t/args")"
-grep -qx 'POCKETNT_STACK=x y' "$t/env" || fail "more variables"
-grep -qx POCKETNT_GPU=0 "$t/env" || fail "the GPU is not off"
-grep -q 'updated System32/pntshell.exe' "$t/data/tmp/pocketnt.log.1" || fail "the last log"
+# Normal start: arguments, a clean environment, the magic, and the status 43 passed through.
+reset
+echo old1 >"$C/run/d.log"
+echo old0 >"$C/run/d.log.1"
+echo kernel >"$C/run/kmsg"
+echo stale >"$C/run/arena"
+boot
+[ "$(cat "$t/setup")" = "upgrade phone" ] || fail "setup: $(cat "$t/setup")"
+[ "$(cat "$t/guest")" = "prepare phone" ] || fail "guest: $(cat "$t/guest")"
+[ "$(cat "$t/msh")" = "-d $C/root" ] || fail "msh arguments: $(cat "$t/msh")"
+grep -qx "PATH=/system/bin:/bin LEAK=unset" "$t/msh.env" || fail "environment: $(cat "$t/msh.env")"
+grep -q "magic 0807060504030201" "$D/tmp/boot.log" || fail "the magic: $(cat "$D/tmp/boot.log")"
+grep -q '^hosnext.ended 43:' "$t/props" || fail "status 43: $(cat "$t/props")"
+[ "$(cat "$C/run/d.log.1")" = old1 ] || fail "d.log is not kept as .1"
+[ "$(cat "$C/run/d.log.2")" = old0 ] || fail "d.log.1 is not kept as .2"
+[ -e "$C/run/kmsg.1" ] && [ ! -e "$C/run/kmsg" ] || fail "kmsg is not rotated"
+[ "$(od -An -tx1 -N1 "$C/run/arena" | tr -d ' ')" = 01 ] || fail "the arena is not the new run's"
 
-# An installation that was cut short: the old Windows comes back.
-mv "$R" "$t/data/rootfs.old"
+# Status 42 passes through.
+reset
+echo 42 >"$t/status"
 boot
-[ -e "$R/Windows/System32/ntdll.dll" ] || fail "the old Windows is not back"
+grep -q '^hosnext.ended 42:' "$t/props" || fail "status 42: $(cat "$t/props")"
 
-# Windows 10 Mobile: unpacked if it is not, and on its own kernel. Windows 11 stays as it is.
-SYSTEM=mobile
-M=$t/data/mobile C=$t/data/mobile/c/Windows/System32/config
-rm -f "$t/args" "$t/data/pocketnt.args" "$t/data/environment"
-echo pack >"$t/data/mobile.w10p"
+# The other kind: pc has its own container.
+reset
+SYSTEM=pc
+mkdir -p "$D/pc/run" "$D/pc/root/dev/msh"
+touch "$D/pc/installed"
 boot
-[ "$(cat "$t/packs")" = "unpack $t/data/mobile.w10p $M --update" ] || fail "unpacking: $(cat "$t/packs")"
-[ "$(cat "$t/margs")" = "--root|$M/c|--log|$t/data/tmp/pocketnt.log|-v|--no-console|--session|hosnext.session|--boot|" ] ||
-    fail "arguments: $(cat "$t/margs")"
-for v in SCREEN_SIZE=1440x2560 GPU=0 PROCESSES=0 SUSPENDED=8; do
-    grep -qx POCKETNT_$v "$t/menv" || fail "POCKETNT_$v"
-done
-grep -q '^hosnext.ended 9:' "$t/props" || fail "the status: $(cat "$t/props")"
-[ ! -e "$t/args" ] || fail "PocketNT ran, too"
-[ -e "$t/data/mobile.w10p" ] || fail "the pack went before the first start was over"
+[ "$(cat "$t/setup")" = "upgrade pc" ] || fail "pc setup: $(cat "$t/setup")"
+[ "$(cat "$t/msh")" = "-d $D/pc/root" ] || fail "pc msh arguments: $(cat "$t/msh")"
+SYSTEM=
 
-# The first start was cut off: the drive is put back, once.
-echo x >"$C/POCKETNT.JOURNAL"
+# A helper that dies before its magic: status 1, and the log says so.
+reset
+touch "$t/die"
 boot
-[ "$(tail -1 "$t/packs")" = "unpack $t/data/mobile.w10p $M --update --repair" ] || fail "no repair"
-# It is over: the pack goes, and is not asked for again.
-touch "$C/POCKETNT.JOURNAL" "$C/POCKETNT.SETUP"
+grep -q '^hosnext.ended 1:' "$t/props" || fail "dying helper: $(cat "$t/props")"
+grep -q "msh ended before its magic" "$D/tmp/boot.log" || fail "dying helper is not logged"
+
+# Setup or guest preparation fails: status 1, and nothing is started.
+reset
+SETUP_STATUS=3 boot
+grep -q '^hosnext.ended 1:' "$t/props" || fail "setup failure: $(cat "$t/props")"
+[ ! -e "$t/msh" ] || fail "msh started after a failed setup"
+grep -q "hosnext-setup upgrade phone failed" "$D/tmp/boot.log" || fail "setup failure not logged"
+reset
+GUEST_STATUS=3 boot
+grep -q '^hosnext.ended 1:' "$t/props" || fail "guest failure: $(cat "$t/props")"
+[ ! -e "$t/msh" ] || fail "msh started after a failed guest prepare"
+grep -q "hosnext-guest prepare phone failed" "$D/tmp/boot.log" || fail "guest failure not logged"
+
+# Recovery requested through misc: shown, cleared to 2048 bytes, status 44, nothing started.
+reset
+head -c 4096 /dev/zero | tr '\0' 'A' >"$C/root/dev/msh/misc"
 boot
-[ ! -e "$t/data/mobile.w10p" ] || fail "the pack stays"
-n=$(wc -l <"$t/packs")
+grep -q '^hosnext.ended 44:' "$t/props" || fail "recovery status: $(cat "$t/props")"
+grep -qx "hosnext.recovery.show 1" "$t/props" || fail "recovery.show is not set"
+[ ! -e "$t/msh" ] || fail "msh started when recovery was asked for"
+m=$C/root/dev/msh/misc
+[ "$(head -c 2048 $m | tr -d '\000' | wc -c | tr -d ' ')" = 0 ] || fail "the first 2048 bytes are not cleared"
+[ "$(tail -c 2048 $m | tr -d A | wc -c | tr -d ' ')" = 0 ] || fail "the rest of misc is changed"
+[ "$(wc -c <$m | tr -d ' ')" = 4096 ] || fail "misc changed its size"
+
+# A misc that is empty or starts with a zero byte: no recovery, a normal start.
+reset
+: >"$C/root/dev/msh/misc"
 boot
-[ "$(wc -l <"$t/packs")" = "$n" ] || fail "unpacked without a pack"
-# A pack that is damaged, and a phone with less memory: what is installed starts.
-echo 'MemTotal:        3900000 kB' >"$t/meminfo"
-touch "$t/bad" "$t/data/mobile.w10p"
-rm "$t/margs"
+grep -q '^hosnext.ended 43:' "$t/props" || fail "empty misc: $(cat "$t/props")"
+reset
+printf '\000AAAA' >"$C/root/dev/msh/misc"
 boot
-[ -e "$t/margs" ] || fail "a damaged pack stops the installed Windows"
-grep -qx POCKETNT_SUSPENDED=3 "$t/menv" || fail "less memory"
-# With nothing installed it ends, and says so.
-rm -rf "$M" "$t/margs"
-boot
-[ ! -e "$t/margs" ] && grep -q '^hosnext.ended 1:' "$t/props" || fail "started without Windows"
+grep -q '^hosnext.ended 43:' "$t/props" || fail "zero first byte: $(cat "$t/props")"
 
 [ $failed = 0 ] && echo ok
 exit $failed
