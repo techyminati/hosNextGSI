@@ -1,0 +1,2022 @@
+--- a/meson.build
++++ b/meson.build
+@@ -1943,7 +1943,7 @@
+   pre_args += '-DHAVE_ZSTD'
+ endif
+ 
+-with_compression = dep_zlib.found() or dep_zstd.found()
++with_compression = dep_zlib.found() or dep_zstd.found() or cc.get_define('MSH_OHOS') != ''
+ if with_compression
+   pre_args += '-DHAVE_COMPRESSION'
+ elif with_shader_cache
+--- a/src/compiler/glsl/builtin_variables.cpp
++++ b/src/compiler/glsl/builtin_variables.cpp
+@@ -1367,7 +1367,7 @@
+     * 1.30, and were relegated to the compatibility profile in GLSL 4.20.
+     * They were removed from GLSL ES 3.00.
+     */
+-   if (compatibility || !state->is_version(420, 300)) {
++   if (compatibility || !state->is_version(420, 300) || state->old_words) {
+       add_output(FRAG_RESULT_COLOR, vec4_t, GLSL_PRECISION_MEDIUM,
+                  "gl_FragColor");
+       add_output(FRAG_RESULT_DATA0,
+@@ -1403,7 +1403,7 @@
+       stencil_var->data.memory_coherent = 1;
+    }
+ 
+-   if (state->es_shader && state->language_version == 100 && state->EXT_blend_func_extended_enable) {
++   if (state->es_shader && (state->language_version == 100 || state->old_words) && state->EXT_blend_func_extended_enable) {
+       add_index_output(FRAG_RESULT_COLOR, 1, vec4_t,
+                        GLSL_PRECISION_MEDIUM, "gl_SecondaryFragColorEXT");
+       add_index_output(FRAG_RESULT_DATA0, 1,
+--- a/src/compiler/glsl/gl_nir_linker.c
++++ b/src/compiler/glsl/gl_nir_linker.c
+@@ -2611,6 +2611,7 @@
+       linked_shader->Program->nir->info.fs.sample_interlock_unordered |=
+          shader->SampleInterlockUnordered;
+       linked_shader->Program->nir->info.fs.advanced_blend_modes |= shader->BlendSupport;
++      linked_shader->Program->nir->info.fs.old_dual_source |= shader->OldDualSource;
+    }
+ 
+    linked_shader->Program->nir->info.fs.pixel_center_integer = pixel_center_integer;
+--- a/src/compiler/glsl/glsl_lexer.ll
++++ b/src/compiler/glsl/glsl_lexer.ll
+@@ -136,6 +136,19 @@
+ /**
+  * Like DEPRECATED_KEYWORD, but for types
+  */
++/* HarmonyOS: Huawei's driver takes the words of OpenGL ES 2 in shaders of ES 3
++ * too, and its terminal (HiShell) relies on that.  With them come gl_FragColor
++ * and its relatives.
++ */
++#define OLD_KEYWORD(token, state, reserved_glsl, reserved_glsl_es)	\
++   do {									\
++      if (yyextra->es_shader && yyextra->language_version >= 300) {	\
++         yyextra->old_words = true;					\
++         return token;							\
++      }									\
++      DEPRECATED_KEYWORD(token, state, reserved_glsl, reserved_glsl_es); \
++   } while (0)
++
+ #define DEPRECATED_ES_TYPE_WITH_ALT(alt_expr, gtype)			\
+    do {									\
+       if (yyextra->is_version(0, 300)) {				\
+@@ -395,7 +408,7 @@
+ 
+ \n		{ yylineno++; yycolumn = 0; }
+ 
+-attribute	DEPRECATED_KEYWORD(ATTRIBUTE, yyextra, 420, 300);
++attribute	OLD_KEYWORD(ATTRIBUTE, yyextra, 420, 300);
+ const		return CONST_TOK;
+ bool		{ yylval->type = &glsl_type_builtin_bool; return BASIC_TYPE_TOK; }
+ float		{ yylval->type = &glsl_type_builtin_float; return BASIC_TYPE_TOK; }
+@@ -469,7 +482,7 @@
+ inout		return INOUT_TOK;
+ uniform		return UNIFORM;
+ buffer		KEYWORD_WITH_ALT(0, 0, 430, 310, yyextra->ARB_shader_storage_buffer_object_enable, BUFFER);
+-varying		DEPRECATED_KEYWORD(VARYING, yyextra, 420, 300);
++varying		OLD_KEYWORD(VARYING, yyextra, 420, 300);
+ centroid	KEYWORD_WITH_ALT(120, 300, 120, 300, yyextra->EXT_gpu_shader4_enable, CENTROID);
+ invariant	KEYWORD(120, 100, 120, 100, INVARIANT);
+ flat		KEYWORD_WITH_ALT(130, 100, 130, 300, yyextra->EXT_gpu_shader4_enable, FLAT);
+--- a/src/compiler/glsl/glsl_parser_extras.cpp
++++ b/src/compiler/glsl/glsl_parser_extras.cpp
+@@ -96,6 +96,7 @@
+    this->gl_version = 20;
+    this->compat_shader = true;
+    this->es_shader = false;
++   this->old_words = false;
+    this->ARB_texture_rectangle_enable = true;
+ 
+    /* OpenGL ES 2.0 has different defaults from desktop GL. */
+@@ -2146,6 +2147,7 @@
+       shader->SampleInterlockOrdered = state->fs_sample_interlock_ordered;
+       shader->SampleInterlockUnordered = state->fs_sample_interlock_unordered;
+       shader->BlendSupport = state->fs_blend_support;
++      shader->OldDualSource = state->old_words && state->EXT_blend_func_extended_enable;
+       break;
+ 
+    case MESA_SHADER_MESH:
+--- a/src/compiler/glsl/glsl_parser_extras.h
++++ b/src/compiler/glsl/glsl_parser_extras.h
+@@ -399,6 +399,7 @@
+    } supported_versions[17];
+ 
+    bool es_shader;
++   bool old_words;   /* a shader of ES 3 with varying or attribute, see glsl_lexer.ll */
+    bool compat_shader;
+    unsigned language_version;
+    unsigned forced_language_version;
+--- a/src/compiler/shader_info.h
++++ b/src/compiler/shader_info.h
+@@ -439,6 +439,7 @@
+          bool uses_fbfetch_output:1;
+          bool fbfetch_coherent:1;
+          bool color_is_dual_source:1;
++         bool old_dual_source:1; /* gl_SecondaryFragColorEXT in a shader of ES 3, see st_atom_blend.c */
+ 
+          /**
+           * True if this fragment shader requires full quad invocations. This
+--- a/src/compiler/spirv/spirv_to_nir.c
++++ b/src/compiler/spirv/spirv_to_nir.c
+@@ -7,6 +7,7 @@
+ 
+ #include "glsl_types.h"
+ #include "vtn_private.h"
++#include "util/log.h"
+ #include "nir/nir_control_flow.h"
+ #include "nir/nir_deref.h"
+ #include "spirv_info.h"
+@@ -1604,7 +1605,9 @@
+           *    an ArrayStride decoration.
+           */
+       } else {
+-         vtn_fail_if(dec->operands[0] == 0, "ArrayStride must be non-zero");
++         /* msh: HarmonyOS' shaders write "ArrayStride 0" on types that are not
++          * laid out in memory by it. Treat it like a missing decoration.
++          */
+          type->stride = dec->operands[0];
+       }
+    } else if (dec->decoration == SpvDecorationArrayStrideIdEXT) {
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -919,7 +919,11 @@
+ 
+    switch (disp->Platform) {
+    case _EGL_PLATFORM_SURFACELESS:
++#ifdef MSH_OHOS
++      ret = dri2_initialize_ohos(disp);
++#else
+       ret = dri2_initialize_surfaceless(disp);
++#endif
+       break;
+    case _EGL_PLATFORM_DEVICE:
+       ret = dri2_initialize_device(disp);
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -566,6 +566,9 @@
+ dri2_initialize_surfaceless(struct _egl_display *disp);
+ 
+ EGLBoolean
++dri2_initialize_ohos(struct _egl_display *disp);
++
++EGLBoolean
+ dri2_initialize_device(struct _egl_display *disp);
+ static inline void
+ dri2_teardown_device(struct dri2_egl_display *dri2_dpy)
+--- a/src/egl/drivers/dri2/platform_ohos.c
++++ b/src/egl/drivers/dri2/platform_ohos.c
+@@ -0,0 +1,343 @@
++/*
++ * EGL on HarmonyOS, for zink on the phone's own Vulkan driver (msh).
++ * Windows go through kopper: the system's Vulkan loader brings the swapchain for its windows. Buffers of the system become EGL images as dma-bufs.
++ *
++ * SPDX-License-Identifier: MIT
++ */
++#include <dlfcn.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <vulkan/vulkan_core.h>
++#include <vulkan/vulkan_ohos.h>
++#include "drm-uapi/drm_fourcc.h"
++#include "dri_util.h"
++#include "egl_dri2.h"
++#include "eglglobals.h"
++#include "kopper_interface.h"
++#include "loader.h"
++
++#define EGL_NATIVE_BUFFER_OHOS_ 0x34E1
++#define EGL_NATIVE_BUFFER_ANDROID_ 0x3140
++enum { OH_GET_BUFFER_GEOMETRY = 1, OH_SET_FORMAT = 3 };
++
++struct oh_handle { /* HarmonyOS' BufferHandle */
++   int fd, width, stride, height, size, format;
++   uint64_t usage;
++   void *virt;
++   uint64_t phys;
++};
++
++static struct {
++   int32_t (*opt)(void *window, int code, ...);
++   struct oh_handle *(*handle)(void *buffer);
++   int32_t (*ref)(void *obj), (*unref)(void *obj);
++} oh;
++
++static bool
++oh_load(void)
++{
++   static int state; /* 1: there, 2: not there */
++   if (!p_atomic_read(&state)) {
++      void *l = dlopen("libnative_window.so", RTLD_NOW | RTLD_LOCAL);
++      if (!l)
++         l = dlopen("libsurface.z.so", RTLD_NOW | RTLD_LOCAL);
++      if (l) {
++         oh.opt = dlsym(l, "OH_NativeWindow_NativeWindowHandleOpt");
++         oh.handle = dlsym(l, "OH_NativeWindow_GetBufferHandleFromNative");
++         oh.ref = dlsym(l, "OH_NativeWindow_NativeObjectReference");
++         oh.unref = dlsym(l, "OH_NativeWindow_NativeObjectUnreference");
++      }
++      p_atomic_set(&state, oh.opt && oh.handle && oh.ref && oh.unref ? 1 : 2);
++   }
++   return p_atomic_read(&state) == 1;
++}
++
++/* HarmonyOS' picture formats */
++static const struct {
++   int oh;
++   enum pipe_format pipe;
++   uint32_t fourcc;
++} formats[] = {
++   {12, PIPE_FORMAT_R8G8B8A8_UNORM, DRM_FORMAT_ABGR8888},
++   {11, PIPE_FORMAT_R8G8B8X8_UNORM, DRM_FORMAT_XBGR8888},
++   {3, PIPE_FORMAT_B5G6R5_UNORM, DRM_FORMAT_RGB565},
++   {35, PIPE_FORMAT_R10G10B10A2_UNORM, DRM_FORMAT_ABGR2101010},
++   {40, PIPE_FORMAT_R16G16B16A16_FLOAT, DRM_FORMAT_ABGR16161616F},
++   {20, PIPE_FORMAT_B8G8R8A8_UNORM, DRM_FORMAT_ARGB8888},
++   {19, PIPE_FORMAT_B8G8R8X8_UNORM, DRM_FORMAT_XRGB8888},
++   {24, PIPE_FORMAT_NONE, DRM_FORMAT_NV12},
++   {25, PIPE_FORMAT_NONE, DRM_FORMAT_NV21},
++   {36, PIPE_FORMAT_NONE, DRM_FORMAT_P010},
++};
++
++static void
++ohos_window_size(void *window, int *w, int *h)
++{
++   int32_t ow = 0, oh_ = 0;
++   if (!oh.opt(window, OH_GET_BUFFER_GEOMETRY, &oh_, &ow) && ow > 0 && oh_ > 0) {
++      *w = ow;
++      *h = oh_;
++   }
++}
++
++static struct _egl_surface *
++ohos_create_surface(struct _egl_display *disp, EGLint type, struct _egl_config *conf, void *window, const EGLint *attrib_list)
++{
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++   struct dri2_egl_surface *dri2_surf = calloc(1, sizeof *dri2_surf);
++   const struct dri_config *config;
++
++   if (!dri2_surf) {
++      _eglError(EGL_BAD_ALLOC, "ohos_create_surface");
++      return NULL;
++   }
++   if (!dri2_init_surface(&dri2_surf->base, disp, type, conf, attrib_list, false, window))
++      goto fail;
++   config = dri2_get_dri_config(dri2_egl_config(conf), type, dri2_surf->base.GLColorspace);
++   if (!config) {
++      _eglError(EGL_BAD_MATCH, "Unsupported surfacetype/colorspace configuration");
++      goto fail;
++   }
++   dri2_surf->visual = dri2_image_format_for_pbuffer_config(dri2_dpy, config);
++   if (dri2_surf->visual == PIPE_FORMAT_NONE)
++      goto fail;
++   if (type == EGL_WINDOW_BIT) {
++      if (!window || !oh_load()) {
++         _eglError(EGL_BAD_NATIVE_WINDOW, "ohos_create_surface");
++         goto fail;
++      }
++      oh.ref(window);
++      oh.opt(window, OH_SET_FORMAT, (int32_t)conf->NativeVisualID);
++      ohos_window_size(window, &dri2_surf->base.Width, &dri2_surf->base.Height);
++   }
++   if (!dri2_create_drawable(dri2_dpy, config, dri2_surf, dri2_surf)) {
++      if (type == EGL_WINDOW_BIT)
++         oh.unref(window);
++      goto fail;
++   }
++   return &dri2_surf->base;
++fail:
++   free(dri2_surf);
++   return NULL;
++}
++
++static struct _egl_surface *
++ohos_create_window_surface(struct _egl_display *disp, struct _egl_config *conf, void *window, const EGLint *attrib_list)
++{
++   struct _egl_surface *s = ohos_create_surface(disp, EGL_WINDOW_BIT, conf, window, attrib_list);
++   if (s) {
++      s->SwapInterval = 1;
++      kopperSetSwapInterval(dri2_egl_surface(s)->dri_drawable, 1);
++   }
++   return s;
++}
++
++static struct _egl_surface *
++ohos_create_pbuffer_surface(struct _egl_display *disp, struct _egl_config *conf, const EGLint *attrib_list)
++{
++   return ohos_create_surface(disp, EGL_PBUFFER_BIT, conf, NULL, attrib_list);
++}
++
++static EGLBoolean
++ohos_destroy_surface(struct _egl_display *disp, struct _egl_surface *surf)
++{
++   struct dri2_egl_surface *dri2_surf = dri2_egl_surface(surf);
++
++   driDestroyDrawable(dri2_surf->dri_drawable);
++   if (surf->Type == EGL_WINDOW_BIT)
++      oh.unref(surf->NativeSurface);
++   dri2_fini_surface(surf);
++   free(dri2_surf);
++   return EGL_TRUE;
++}
++
++static EGLBoolean
++ohos_swap_interval(struct _egl_display *disp, struct _egl_surface *surf, EGLint interval)
++{
++   kopperSetSwapInterval(dri2_egl_surface(surf)->dri_drawable, interval);
++   return EGL_TRUE;
++}
++
++static EGLBoolean
++ohos_swap_buffers(struct _egl_display *disp, struct _egl_surface *draw, const EGLint *rects, EGLint n)
++{
++   struct dri2_egl_surface *dri2_surf = dri2_egl_surface(draw);
++
++   if (draw->Type != EGL_WINDOW_BIT)
++      return EGL_TRUE;
++   if (kopperSwapBuffers(dri2_surf->dri_drawable, __DRI2_FLUSH_CONTEXT | __DRI2_FLUSH_INVALIDATE_ANCILLARY, n, rects) < 0)
++      return _eglError(EGL_BAD_NATIVE_WINDOW, "eglSwapBuffers");
++   ohos_window_size(draw->NativeSurface, &draw->Width, &draw->Height);
++   return EGL_TRUE;
++}
++
++static EGLint
++ohos_query_buffer_age(struct _egl_display *disp, struct _egl_surface *surf)
++{
++   return kopperQueryBufferAge(dri2_egl_surface(surf)->dri_drawable);
++}
++
++static EGLBoolean
++ohos_query_surface(struct _egl_display *disp, struct _egl_surface *surf, EGLint attribute, EGLint *value)
++{
++   if (surf->Type == EGL_WINDOW_BIT && (attribute == EGL_WIDTH || attribute == EGL_HEIGHT))
++      ohos_window_size(surf->NativeSurface, &surf->Width, &surf->Height);
++   return _eglQuerySurface(disp, surf, attribute, value);
++}
++
++static struct _egl_image *
++ohos_create_image(struct _egl_display *disp, struct _egl_context *ctx, EGLenum target, EGLClientBuffer buffer, const EGLint *attr_list)
++{
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++
++   if (target != EGL_NATIVE_BUFFER_OHOS_ && target != EGL_NATIVE_BUFFER_ANDROID_)
++      return dri2_create_image_khr(disp, ctx, target, buffer, attr_list);
++
++   struct oh_handle *h = buffer && oh_load() ? oh.handle(buffer) : NULL;
++   if (!h || h->fd < 0) {
++      _eglError(EGL_BAD_PARAMETER, "eglCreateImage: no buffer");
++      return NULL;
++   }
++   uint32_t fourcc = 0;
++   for (unsigned i = 0; i < ARRAY_SIZE(formats); i++)
++      if (formats[i].oh == h->format)
++         fourcc = formats[i].fourcc;
++   if (!fourcc) {
++      _eglError(EGL_BAD_PARAMETER, "eglCreateImage: format");
++      return NULL;
++   }
++   /* the layout of msh's gpu/gralloc.cc: rows of `stride` bytes, the colours of video behind an even number of rows */
++   bool yuv = fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_NV21 || fourcc == DRM_FORMAT_P010;
++   int fds[2] = {h->fd, h->fd}, strides[2] = {h->stride, h->stride}, offsets[2] = {0, h->stride * ((h->height + 1) & ~1)};
++   unsigned error = 0;
++   struct dri_image *img = dri2_from_dma_bufs(dri2_dpy->dri_screen_render_gpu, h->width, h->height, fourcc, DRM_FORMAT_MOD_LINEAR, fds, yuv ? 2 : 1, strides, offsets,
++                                              yuv ? __DRI_YUV_COLOR_SPACE_ITU_REC709 : __DRI_YUV_COLOR_SPACE_UNDEFINED, yuv ? __DRI_YUV_NARROW_RANGE : __DRI_YUV_RANGE_UNDEFINED,
++                                              __DRI_YUV_CHROMA_SITING_UNDEFINED, __DRI_YUV_CHROMA_SITING_UNDEFINED, 0, &error, buffer);
++   if (!img) {
++      _eglError(EGL_BAD_ALLOC, "eglCreateImage: import");
++      return NULL;
++   }
++   return dri2_create_image_from_dri(disp, img);
++}
++
++static const struct dri2_egl_display_vtbl ohos_vtbl = {
++   .create_window_surface = ohos_create_window_surface,
++   .create_pbuffer_surface = ohos_create_pbuffer_surface,
++   .destroy_surface = ohos_destroy_surface,
++   .create_image = ohos_create_image,
++   .swap_interval = ohos_swap_interval,
++   .swap_buffers = ohos_swap_buffers,
++   .query_buffer_age = ohos_query_buffer_age,
++   .query_surface = ohos_query_surface,
++};
++
++static_assert(sizeof(struct kopper_vk_surface_create_storage) >= sizeof(VkSurfaceCreateInfoOHOS), "");
++
++static void
++ohos_surface_create_info(void *_draw, struct kopper_loader_info *ci)
++{
++   struct dri2_egl_surface *dri2_surf = _draw;
++   VkSurfaceCreateInfoOHOS *o = (VkSurfaceCreateInfoOHOS *)&ci->bos;
++
++   if (dri2_surf->base.Type != EGL_WINDOW_BIT)
++      return;
++   o->sType = VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS;
++   o->pNext = NULL;
++   o->flags = 0;
++   o->window = dri2_surf->base.NativeSurface;
++   ci->present_opaque = dri2_surf->base.PresentOpaque;
++}
++
++static void
++ohos_drawable_info(struct dri_drawable *draw, int *w, int *h, void *loaderPrivate)
++{
++   struct dri2_egl_surface *dri2_surf = loaderPrivate;
++
++   if (dri2_surf->base.Type == EGL_WINDOW_BIT)
++      ohos_window_size(dri2_surf->base.NativeSurface, &dri2_surf->base.Width, &dri2_surf->base.Height);
++   *w = dri2_surf->base.Width;
++   *h = dri2_surf->base.Height;
++}
++
++static const __DRIkopperLoaderExtension ohos_kopper_loader = {
++   .SetSurfaceCreateInfo = ohos_surface_create_info,
++   .GetDrawableInfo = ohos_drawable_info,
++};
++
++static const struct dri_loader_funcs ohos_loader_funcs = {
++   .image_lookup = &image_lookup_extension,
++   .kopper = &ohos_kopper_loader,
++};
++
++EGLBoolean
++dri2_initialize_ohos(struct _egl_display *disp)
++{
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++
++   dri2_dpy->fd_render_gpu = dri2_dpy->fd_display_gpu = -1;
++   dri2_dpy->driver_name = strdup("zink");
++   dri2_dpy->kopper = true;
++   dri2_dpy->swrast = dri2_dpy->swrast_not_kms = false;
++   dri2_dpy->loader_funcs = &ohos_loader_funcs;
++   disp->Device = _eglFindDevice(-1, true);
++   if (!dri2_dpy->driver_name || !dri2_create_screen(disp))
++      return _eglError(EGL_NOT_INITIALIZED, "zink");
++
++   dri2_setup_screen(disp);
++   dri2_setup_swap_interval(disp, 1);
++   disp->Extensions.EXT_buffer_age = EGL_TRUE;
++   disp->Extensions.EXT_swap_buffers_with_damage = EGL_TRUE;
++   disp->Extensions.KHR_image = EGL_TRUE;
++   disp->Extensions.ANDROID_recordable = EGL_TRUE;
++   disp->Extensions.ANDROID_framebuffer_target = EGL_TRUE;
++
++   int n = 0;
++   for (unsigned f = 0; f < ARRAY_SIZE(formats); f++) {
++      if (formats[f].pipe == PIPE_FORMAT_NONE)
++         continue;
++      for (unsigned i = 0; dri2_dpy->driver_configs[i]; i++) {
++         if (((struct gl_config *)dri2_dpy->driver_configs[i])->color_format != formats[f].pipe)
++            continue;
++         const EGLint attr_list[] = {
++            EGL_NATIVE_VISUAL_ID, formats[f].oh,
++            EGL_NATIVE_VISUAL_TYPE, formats[f].oh,
++            EGL_RECORDABLE_ANDROID, EGL_TRUE,
++            EGL_FRAMEBUFFER_TARGET_ANDROID, formats[f].oh == 12 || formats[f].oh == 11,
++            EGL_NONE,
++         };
++         if (dri2_add_config(disp, dri2_dpy->driver_configs[i], EGL_WINDOW_BIT | EGL_PBUFFER_BIT, attr_list))
++            n++;
++      }
++   }
++   if (!n)
++      return _eglError(EGL_NOT_INITIALIZED, "no configs");
++   dri2_dpy->vtbl = &ohos_vtbl;
++   return EGL_TRUE;
++}
++
++/*
++ * HarmonyOS looks for OpenCL in the library of the GPU's driver, which on its own machines is one library with EGL, and calls clGetPlatformIDs without checking that it is there:
++ * video_processing_service ended whenever a photo was shown.  There is no OpenCL here, and these say so.
++ */
++#define NO_CL __attribute__((visibility("default")))
++NO_CL int clGetPlatformIDs(unsigned n, void **platforms, unsigned *count);
++NO_CL int clGetDeviceIDs(void *platform, uint64_t type, unsigned n, void **devices, unsigned *count);
++
++NO_CL int
++clGetPlatformIDs(unsigned n, void **platforms, unsigned *count)
++{
++   if (count)
++      *count = 0;
++   return -1001; /* CL_PLATFORM_NOT_FOUND_KHR */
++}
++
++NO_CL int
++clGetDeviceIDs(void *platform, uint64_t type, unsigned n, void **devices, unsigned *count)
++{
++   if (count)
++      *count = 0;
++   return -1; /* CL_DEVICE_NOT_FOUND */
++}
+--- a/src/egl/egl.sym
++++ b/src/egl/egl.sym
+@@ -1,6 +1,7 @@
+ {
+ 	global:
+ 		egl*;
++		cl*;
+ 		MesaGLInteropEGL*;
+ 	local:
+ 		*;
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -461,6 +461,11 @@
+    case EGL_PLATFORM_SURFACELESS_MESA:
+       disp = _eglGetSurfacelessDisplay(native_display, attrib_list);
+       break;
++#ifdef MSH_OHOS
++   case 0x34E0: /* EGL_PLATFORM_OHOS_KHR; there is only one display and nobody has anything to say about it */
++      disp = _eglGetSurfacelessDisplay(NULL, NULL);
++      break;
++#endif
+ #ifdef HAVE_ANDROID_PLATFORM
+    case EGL_PLATFORM_ANDROID_KHR:
+       disp = _eglGetAndroidDisplay(native_display, attrib_list);
+@@ -1054,6 +1059,7 @@
+    if (native_window == NULL)
+       RETURN_EGL_ERROR(disp, EGL_BAD_NATIVE_WINDOW, EGL_NO_SURFACE);
+ 
++#ifndef MSH_OHOS /* here this platform is the one with the windows (platform_ohos.c) */
+    if (disp && (disp->Platform == _EGL_PLATFORM_SURFACELESS ||
+                 disp->Platform == _EGL_PLATFORM_DEVICE)) {
+       /* From the EGL_MESA_platform_surfaceless spec (v1):
+@@ -1070,6 +1076,7 @@
+        */
+       RETURN_EGL_ERROR(disp, EGL_BAD_NATIVE_WINDOW, EGL_NO_SURFACE);
+    }
++#endif
+ 
+    _EGL_CHECK_CONFIG(disp, conf, EGL_NO_SURFACE);
+ 
+--- a/src/egl/meson.build
++++ b/src/egl/meson.build
+@@ -87,6 +87,7 @@
+   files_egl += files(
+     'drivers/dri2/platform_device.c',
+     'drivers/dri2/platform_surfaceless.c',
++    'drivers/dri2/platform_ohos.c',
+   )
+ 
+   if with_platform_x11
+--- a/src/freedreno/common/freedreno_dev_info.h
++++ b/src/freedreno/common/freedreno_dev_info.h
+@@ -544,6 +544,13 @@
+       uint32_t max_texel_buffer_range_elements;
+       uint32_t max_storage_buffer_range_bytes;
+ 
++      bool has_fdm_offset_gmem_clamping_disable;
++
++      /* gen81100 (Adreno 845 / 850) ISA quirks */
++      bool no_cat4_repeat;
++      bool has_half_tex_query_dst;
++      bool has_slow_mova_dpacc_quirk;
++
+       /* There seems to be a HW bug where a dummy prefetch sam.s2en always
+        * reads its src2 from fiber 0. This may cause faults when fiber 0 is a
+        * helper and helpers are disabled. We work around this by keeping
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -1483,6 +1483,18 @@
+         [A6XXRegs.REG_A8XX_PC_MODE_CNTL,    0x00003f00],
+     ]
+ 
++a8xx_rb_fdm_raw_magic_regs = [
++        [reg, 0x00c00280 if reg == A6XXRegs.REG_A8XX_PC_UNKNOWN_980B else val]
++        for reg, val in a8xx_base_raw_magic_regs
++    ] + [
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 0, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 1, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 2, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 3, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 4, 0x00000000],
++        [A6XXRegs.REG_A8XX_RB_BIN_FOVEAT_XY_FDM_OFFSET + 5, 0x00000000],
++    ]
++
+ a8xx_gen1 = GPUProps(
+         reg_size_vec4 = 96,
+         sysmem_ccu_color_cache_fraction = CCUColorCacheFraction.FULL.value,
+@@ -1736,6 +1748,32 @@
+         wave_granularity = 2,
+         fibers_per_sp = 64 * 2 * 32,
+         raw_magic_regs = a8xx_base_raw_magic_regs,
++    ))
++
++add_gpus([
++        GPUId(chip_id=0xffff44051431, name="Adreno (TM) 850"),
++        GPUId(chip_id=0xffff44041430, name="Adreno (TM) 845"),
++    ], A6xxGPUInfo(
++        CHIP.A8XX,
++        [a7xx_base, a7xx_gen3, a8xx_base, a8xx_gen2, a8xx_vpc_cache_lg,
++         GPUProps(
++             shading_rate_matches_vk = True,
++             has_fdm_offset_gmem_clamping_disable = True,
++             no_cat4_repeat = True,
++             has_half_tex_query_dst = True,
++             has_slow_mova_dpacc_quirk = True,
++         )],
++        num_ccu = 6,
++        num_slices = 3,
++        tile_align_w = 96,
++        tile_align_h = 32,
++        tile_max_w = 16416,
++        tile_max_h = 16384,
++        num_vsc_pipes = 32,
++        cs_shared_mem_size = 32 * 1024,
++        wave_granularity = 2,
++        fibers_per_sp = 128 * 2 * 16,
++        raw_magic_regs = a8xx_rb_fdm_raw_magic_regs,
+     ))
+ 
+ if __name__ == "__main__":
+--- a/src/freedreno/fdl/fd6_format_table.c
++++ b/src/freedreno/fdl/fd6_format_table.c
+@@ -387,6 +387,10 @@
+    _T_(G8_B8R8_420_UNORM, R8_G8B8_2PLANE_420_UNORM, WZYX), /* Vulkan NV12 */
+    _T_(G8_B8_R8_420_UNORM, R8_G8_B8_3PLANE_420_UNORM, WZYX),
+    _T_(X6R10_X6G10X6B10_420_UNORM, P010, WZYX), /* Gallium P010 */
++   /* P010, and its planes alone: ten bits at the top of sixteen */
++   _T_(X6G10_X6B10X6R10_420_UNORM, P010, WZYX),
++   _T_(X6R10_UNORM, 16_UNORM, WZYX),
++   _T_(X6R10X6G10_UNORM, 16_16_UNORM, WZYX),
+ };
+ /* clang-format on */
+ 
+--- a/src/freedreno/fdl/fd6_view.cc
++++ b/src/freedreno/fdl/fd6_view.cc
+@@ -45,6 +45,7 @@
+    case PIPE_FORMAT_B8G8_R8G8_UNORM:
+    case PIPE_FORMAT_G8_B8R8_420_UNORM:
+    case PIPE_FORMAT_G8_B8_R8_420_UNORM:
++   case PIPE_FORMAT_X6G10_X6B10X6R10_420_UNORM:
+       /* These formats are currently only used for Vulkan, and border colors
+        * aren't allowed on these formats in Vulkan because, from the
+        * description of VkImageViewCreateInfo:
+--- a/src/freedreno/ir3/ir3.c
++++ b/src/freedreno/ir3/ir3.c
+@@ -2131,7 +2131,7 @@
+    case 3:
+       return opc != OPC_DP2ACC && opc != OPC_DP4ACC;
+    case 4:
+-      return opc != OPC_RCP;
++      return !compiler->info->props.no_cat4_repeat && opc != OPC_RCP;
+    default:
+       return false;
+    }
+--- a/src/freedreno/ir3/ir3_compiler_nir.c
++++ b/src/freedreno/ir3/ir3_compiler_nir.c
+@@ -2926,6 +2926,14 @@
+          ir3_split_dest(b, hpos, offset, 0, 4);
+          dst[0] = ir3_COV(b, hpos[0], TYPE_F16, TYPE_F32);
+          dst[1] = ir3_COV(b, hpos[1], TYPE_F16, TYPE_F32);
++      } else if (ctx->compiler->info->props.has_half_tex_query_dst) {
++         offset->cat5.type = TYPE_F16;
++         offset->dsts[0]->flags |= IR3_REG_HALF;
++         offset->dsts[0]->wrmask = 0x3;
++         struct ir3_instruction *half_pos[2];
++         ir3_split_dest(b, half_pos, offset, 0, 2);
++         dst[0] = ir3_COV(b, half_pos[0], TYPE_F16, TYPE_F32);
++         dst[1] = ir3_COV(b, half_pos[1], TYPE_F16, TYPE_F32);
+       } else {
+          offset->cat5.type = TYPE_F32;
+          offset->dsts[0]->wrmask = 0x3;
+@@ -4015,6 +4023,11 @@
+ 
+    if (opc == OPC_GETLOD)
+       type = TYPE_S32;
++
++   bool widen_lod = opc == OPC_GETLOD && tex->def.bit_size == 32 &&
++                    ctx->compiler->info->props.has_half_tex_query_dst;
++   if (widen_lod)
++      type = TYPE_S16;
+ 
+    if (tex->op == nir_texop_txf_ms_fb) {
+       compile_assert(ctx, ctx->so->type == MESA_SHADER_FRAGMENT);
+@@ -4111,6 +4124,8 @@
+    } else {
+       info.flags |= flags;
+       sam = emit_sam(ctx, opc, info, type, MASK(ncomp), col0, col1);
++      if (widen_lod)
++         sam->dsts[0]->flags |= IR3_REG_HALF;
+    }
+ 
+    if (tex->op == nir_texop_block_match_ssd_qcom)
+@@ -4197,7 +4212,8 @@
+ 
+       for (i = 0; i < 2; i++) {
+          dst[i] = ir3_MUL_F(
+-            b, ir3_COV(b, dst[i], TYPE_S32, half ? TYPE_F16 : TYPE_F32), 0,
++            b, ir3_COV(b, dst[i], widen_lod ? TYPE_S16 : TYPE_S32,
++                       half ? TYPE_F16 : TYPE_F32), 0,
+             factor, 0);
+       }
+    }
+@@ -4215,12 +4231,19 @@
+ 
+    dst = ir3_get_def(ctx, &tex->def, 1);
+ 
+-   sam = emit_sam(ctx, OPC_GETINFO, info, dst_type, 1 << idx, NULL, NULL);
++   bool widen = ctx->compiler->info->props.has_half_tex_query_dst &&
++                type_size(dst_type) == 32;
++   type_t hw_type = widen ? half_type(dst_type) : dst_type;
++   sam = emit_sam(ctx, OPC_GETINFO, info, hw_type, 1 << idx, NULL, NULL);
++   if (widen)
++      sam->dsts[0]->flags |= IR3_REG_HALF;
+ 
+    /* even though there is only one component, since it ends
+     * up in .y/.z/.w rather than .x, we need a split_dest()
+     */
+    ir3_split_dest(b, dst, sam, idx, 1);
++   if (widen)
++      dst[0] = ir3_COV(b, dst[0], hw_type, dst_type);
+ 
+    /* The # of levels comes from getinfo.z. We need to add 1 to it, since
+     * the value in TEX_CONST_0 is zero-based.
+@@ -4257,8 +4280,14 @@
+ 
+    lod = ir3_get_src(ctx, &tex->src[lod_idx].src)[0];
+ 
++   bool widen = tex->sampler_dim != GLSL_SAMPLER_DIM_BUF &&
++                ctx->compiler->info->props.has_half_tex_query_dst &&
++                type_size(dst_type) == 32;
+    if (tex->sampler_dim != GLSL_SAMPLER_DIM_BUF) {
+-      sam = emit_sam(ctx, OPC_GETSIZE, info, dst_type, 0b1111, lod, NULL);
++      type_t hw_type = widen ? half_type(dst_type) : dst_type;
++      sam = emit_sam(ctx, OPC_GETSIZE, info, hw_type, 0b1111, lod, NULL);
++      if (widen)
++         sam->dsts[0]->flags |= IR3_REG_HALF;
+    } else {
+       /*
+        * The maximum value which OPC_GETSIZE could return for one dimension
+@@ -4269,6 +4298,11 @@
+    }
+ 
+    ir3_split_dest(b, dst, sam, 0, 4);
++   if (widen) {
++      type_t hw_type = half_type(dst_type);
++      for (unsigned i = 0; i < 4; i++)
++         dst[i] = ir3_COV(b, dst[i], hw_type, dst_type);
++   }
+ 
+    /* Array size actually ends up in .w rather than .z. This doesn't
+     * matter for miplevel 0, but for higher mips the value in z is
+--- a/src/freedreno/ir3/ir3_delay.c
++++ b/src/freedreno/ir3/ir3_delay.c
+@@ -101,9 +101,14 @@
+    if (consumer->opc == OPC_END || consumer->opc == OPC_CHMASK)
+       return 0;
+ 
++   bool quirk_non_alu = compiler->info->props.has_slow_mova_dpacc_quirk &&
++                        (writes_addr0(consumer) || writes_addr1(consumer) ||
++                         assigner->opc == OPC_DP2ACC ||
++                         assigner->opc == OPC_DP4ACC);
++
+    /* assigner must be alu: */
+    if (is_flow(consumer) || is_sfu(consumer) || is_tex(consumer) ||
+-       is_mem(consumer)) {
++       is_mem(consumer) || quirk_non_alu) {
+       return compiler->delay_slots.non_alu;
+    } else {
+       /* In mergedregs mode, there is an extra 2-cycle penalty when half of
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -516,6 +516,10 @@
+    /* As far as we know, shader outputs don't need any delay. */
+    if (instr->opc == OPC_END || instr->opc == OPC_CHMASK)
+       return 0;
++
++   bool consumer_is_alu = is_alu(instr) &&
++      !(compiler->info->props.has_slow_mova_dpacc_quirk &&
++        (writes_addr0(instr) || writes_addr1(instr)));
+ 
+    unsigned delay = 0;
+    foreach_src_n (src, n, instr) {
+@@ -529,7 +533,7 @@
+ 
+       for (unsigned elem = 0; elem < elems; elem++, num++) {
+          unsigned ready_cycle =
+-            *get_ready_slot(state, src, num, is_alu(instr), true);
++            *get_ready_slot(state, src, num, consumer_is_alu, true);
+          delay = MAX2(delay, MAX2(ready_cycle, src_cycle) - src_cycle);
+ 
+          /* Increment cycle for ALU instructions with (rptN) where sources are
+@@ -607,7 +611,10 @@
+                   if (!matching_size)
+                      continue;
+                } else {
+-                  delay = (consumer_alu && matching_size)
++                  bool slow_dpacc =
++                     compiler->info->props.has_slow_mova_dpacc_quirk &&
++                     (instr->opc == OPC_DP2ACC || instr->opc == OPC_DP4ACC);
++                  delay = (consumer_alu && matching_size && !slow_dpacc)
+                              ? compiler->delay_slots.alu_to_alu
+                              : compiler->delay_slots.non_alu;
+                }
+--- a/src/freedreno/ir3/ir3_nir.c
++++ b/src/freedreno/ir3/ir3_nir.c
+@@ -1729,7 +1729,12 @@
+ 
+    progress |= OPT(s, ir3_nir_lower_ubo_loads, so);
+ 
+-   if (so->compiler->gen >= 7 &&
++   /* msh: not on a8xx. On the Adreno 840 a draw that picks its texture out of a
++    * bindless array with a push constant sampled something else while its
++    * descriptor was prefetched: in HarmonyOS' gallery a button lost its
++    * background in up to every picture, and never without the prefetch.
++    */
++   if (so->compiler->gen == 7 &&
+        !(ir3_shader_debug & (IR3_DBG_NOPREAMBLE | IR3_DBG_NODESCPREFETCH)))
+       progress |= OPT(s, ir3_nir_opt_prefetch_descriptors, so);
+ 
+--- a/src/freedreno/registers/adreno/a6xx.xml
++++ b/src/freedreno/registers/adreno/a6xx.xml
+@@ -1350,8 +1350,9 @@
+ 	</reg32>
+ 
+ 	<bitset name="a8xx_bin_size" inline="yes">
+-		<bitfield name="BINW" low="0" high="9" shr="5" type="uint"/>
+-		<bitfield name="BINH" low="16" high="26" shr="4" type="uint"/>
++		<bitfield name="BINW"          low="0"  high="9"  shr="5" type="uint"/>
++		<bitfield name="BINH"          low="16" high="26" shr="4" type="uint"/>
++		<bitfield name="FDM_OFFSET_EN" low="31" high="31" type="boolean"/>
+ 	</bitset>
+ 
+ 	<reg32 offset="0x0c02" name="VSC_BIN_SIZE" type="a8xx_bin_size" usage="cmd" variants="A8XX"/>
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -431,6 +431,22 @@
+                  TU_CMD_FLAG_WAIT_FOR_IDLE |
+                  TU_CMD_FLAG_WAIT_FOR_ME;
+ 
++   /* msh: on the Adreno 840 SUBPASS_SLICE_FENCE does not make what was drawn
++    * into GMEM visible to a following read of it: HarmonyOS' renderer, which
++    * reads the pixels it draws over after a by-region barrier, got stale ones
++    * now and then, and whatever was moving flickered. Waiting for idle and
++    * cleaning the caches does. TU_DEBUG=slice_fence is the old way,
++    * slice_wait the old way with a wait for idle.
++    */
++   if (CHIP >= A8XX && !TU_DEBUG(SLICE_FENCE) &&
++       (flushes & (TU_CMD_FLAG_SUBPASS_SLICE_FENCE |
++                   TU_CMD_FLAG_CACHE_INVALIDATE_GMEM))) {
++      flushes |= TU_CMD_FLAG_WAIT_FOR_IDLE;
++      if (!TU_DEBUG(SLICE_WAIT))
++         flushes |= TU_CMD_FLAG_BLIT_CACHE_CLEAN |
++                    TU_CMD_FLAG_CCU_CLEAN_COLOR | TU_CMD_FLAG_CACHE_INVALIDATE;
++   }
++
+    /* Experiments show that invalidating CCU while it still has data in it
+     * doesn't work, so make sure to always flush before invalidating in case
+     * any data remains that hasn't yet been made available through a barrier.
+@@ -1040,6 +1056,7 @@
+    bool force_lrz_dis;
+    bool cons_vis_in_binning;
+    bool force_bi_dir_lrz_disable;
++   bool fdm_offset_en;
+ };
+ 
+ template <chip CHIP>
+@@ -1072,7 +1089,8 @@
+    if (CHIP >= A8XX) {
+       tu_crb crb = cs->crb(13);
+ 
+-      crb.add(TPL1_BIN_SIZE(CHIP, .binw = bin_w, .binh = bin_h));
++      crb.add(TPL1_BIN_SIZE(CHIP, .binw = bin_w, .binh = bin_h,
++                                  .fdm_offset_en = p.fdm_offset_en));
+       crb.add(TPL1_A2D_BIN_SIZE(CHIP, .binw = bin_w, .binh = bin_h));
+       crb.add(SP_BIN_SIZE(CHIP, .binw = bin_w, .binh = bin_h));
+ 
+@@ -1504,6 +1522,16 @@
+ {
+    if (TU_DEBUG(SYSMEM)) {
+       cmd->state.rp.force_render_mode_reason = "TU_DEBUG(SYSMEM)";
++      return true;
++   }
++
++   /* msh: on an Adreno 830 (Redmi K90, KGSL) HarmonyOS' lists moved with 11
++    * pictures a second when drawn tile by tile, and with 120 without tiles.
++    * The cause is not known. TU_DEBUG=gmem draws in tiles there too.
++    */
++   if ((cmd->device->physical_device->dev_id.chip_id & 0xffffff00) == 0x44050000 &&
++       !TU_DEBUG(GMEM)) {
++      cmd->state.rp.force_render_mode_reason = "Adreno 830";
+       return true;
+    }
+ 
+@@ -1642,6 +1670,9 @@
+          .lrz_feedback_zmode_mask = feedback_mask,
+          .force_lrz_dis = CHIP >= A7XX && disable_lrz,
+          .force_bi_dir_lrz_disable = cmd->state.pass->has_fdm,
++         .fdm_offset_en =
++            phys_dev->info->props.has_fdm_offset_gmem_clamping_disable &&
++            tu_enable_fdm_offset(cmd),
+       });
+ 
+ }
+--- a/src/freedreno/vulkan/tu_formats.cc
++++ b/src/freedreno/vulkan/tu_formats.cc
+@@ -340,7 +340,8 @@
+        /* We don't actually support tiling for this format, but we need to
+         * fake it as it's required by VK_KHR_sampler_ycbcr_conversion.
+         */
+-       vk_format != VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM) {
++       vk_format != VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM &&
++       vk_format != VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16) {
+       optimal = 0;
+    }
+ 
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -309,6 +309,7 @@
+ tiling_possible(VkFormat format)
+ {
+    if (format == VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM ||
++       format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 ||
+        format == VK_FORMAT_G8B8G8R8_422_UNORM ||
+        format == VK_FORMAT_B8G8R8G8_422_UNORM)
+       return false;
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -53,7 +53,8 @@
+    struct kgsl_drawctxt_create req = {
+       .flags = KGSL_CONTEXT_SAVE_GMEM |
+               KGSL_CONTEXT_NO_GMEM_ALLOC |
+-              KGSL_CONTEXT_PREAMBLE,
++              KGSL_CONTEXT_PREAMBLE |
++              KGSL_CONTEXT_PWR_CONSTRAINT,
+    };
+ 
+    int ret = safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DRAWCTXT_CREATE, &req);
+@@ -62,6 +63,36 @@
+ 
+    queue->msm_queue_id = req.drawctxt_id;
+ 
++   /* msh: a user interface is short bursts with pauses, which the kernel's
++    * governor takes for a light load: the GPU stayed at its lowest clock and
++    * needed longer than a refresh for a picture. While this context has work,
++    * the clock does not go below this percentage of the highest; the kernel
++    * lifts the limit by itself a moment after the last batch.
++    */
++   unsigned floor = 45;
++   if (FILE *f = fopen("/vendor/etc/gpu_floor", "re")) {
++      if (fscanf(f, "%u", &floor) != 1)
++         floor = 45;
++      fclose(f);
++   }
++   if (floor >= KGSL_CONSTRAINT_PWR_PERC_MIN &&
++       floor <= KGSL_CONSTRAINT_PWR_PERC_MAX) {
++      struct kgsl_device_constraint_pwrlevel level = { .level = floor };
++      struct kgsl_device_constraint constraint = {
++         .type = KGSL_CONSTRAINT_PWRLEVEL,
++         .context_id = req.drawctxt_id,
++         .data = &level,
++         .size = sizeof(level),
++      };
++      struct kgsl_device_getproperty prop = {
++         .type = KGSL_PROP_PWR_CONSTRAINT,
++         .value = &constraint,
++         .sizebytes = sizeof(constraint),
++      };
++      if (safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_SETPROPERTY, &prop))
++         mesa_logw("the GPU's clock floor was refused: %s", strerror(errno));
++   }
++
+    return 0;
+ }
+ 
+@@ -393,6 +424,9 @@
+       gpuaddr = req.gpuaddr;
+    }
+ 
++   if (!mmapsize) /* seen on the Galaxy S26's kernel */
++      mmapsize = align64(size, os_page_size);
++
+    struct tu_bo* bo = tu_device_lookup_bo(dev, id);
+    assert(bo && bo->gem_handle == 0);
+ 
+@@ -522,6 +556,7 @@
+                  bo->shared_fd, 0);
+    }
+ 
++   if (map == MAP_FAILED) mesa_loge("map of %llu bytes, object %u, fd %d: %s",(unsigned long long)bo->size,bo->gem_handle,bo->shared_fd,strerror(errno));
+    if (map == MAP_FAILED)
+       return vk_error(dev, VK_ERROR_MEMORY_MAP_FAILED);
+ 
+@@ -1229,11 +1264,13 @@
+       const struct kgsl_syncobj *sync = syncobjs[i];
+       if (sync->state == KGSL_SYNCOBJ_STATE_SIGNALED)
+          continue;
+-      if (sync->state == KGSL_SYNCOBJ_STATE_UNSIGNALED) {
+-         kgsl_syncobj_reset(&ret);
+-         *out = ret;
+-         return VK_SUCCESS;
+-      }
++      /* msh: Flutter's Impeller waits twice for the semaphore of an acquired
++       * image. The first wait has used it up, and the submission that did it is
++       * ahead on the same queue: nothing is left to wait for. Handing on the
++       * unsignaled state made the kernel refuse the submission (device lost).
++       */
++      if (sync->state == KGSL_SYNCOBJ_STATE_UNSIGNALED)
++         continue;
+ 
+       if (ret.state == KGSL_SYNCOBJ_STATE_SIGNALED) {
+          /* If `ret` wasn't assigned before - just dup the `sync` into it. */
+@@ -1968,8 +2005,9 @@
+          uint32_t value = device->queues[i][q].msm_queue_id;
+          VkResult status = get_kgsl_prop(device->fd, KGSL_PROP_GPU_RESET_STAT,
+                                        &value, sizeof(value));
+-         if (status != VK_SUCCESS)
++         if (status != VK_SUCCESS) {
+             return vk_device_set_lost(&device->vk, "Failed to get GPU reset status");
++         }
+ 
+          if (value != KGSL_CTX_STAT_NO_ERROR &&
+             value != KGSL_CTX_STAT_INNOCENT_CONTEXT_RESET_EXT) {
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3696,7 +3696,7 @@
+    struct tu_shader *shader = tu_shader_init(dev, key_data, key_size);
+ 
+    if (!shader)
+-      return VK_ERROR_OUT_OF_HOST_MEMORY;
++      { mesa_loge("msh: shader failed at 3669"); return VK_ERROR_OUT_OF_HOST_MEMORY; }
+ 
+    shader->per_layer_viewport = info->per_layer_viewport;
+ 
+@@ -3940,6 +3940,7 @@
+       nir[stage] = tu_spirv_to_nir(device, mem_ctx, pipeline_flags,
+                                    stage_info, &keys[stage], stage);
+       if (!nir[stage]) {
++         mesa_loge("msh: shader failed at 3915");
+          result = VK_ERROR_OUT_OF_HOST_MEMORY;
+          goto fail;
+       }
+@@ -4154,7 +4155,7 @@
+    struct tu_shader *shader = tu_shader_init(dev, NULL, 0);
+ 
+    if (!shader)
+-      return VK_ERROR_OUT_OF_HOST_MEMORY;
++      { mesa_loge("msh: shader failed at 4129"); return VK_ERROR_OUT_OF_HOST_MEMORY; }
+ 
+    mtx_lock(&dev->pipeline_mutex);
+    VkResult result = tu_suballoc_bo_alloc(&shader->bo, &dev->pipeline_suballoc,
+@@ -4195,7 +4196,7 @@
+ 
+    *shader = tu_shader_init(dev, NULL, 0);
+    if (!*shader)
+-      return VK_ERROR_OUT_OF_HOST_MEMORY;
++      { mesa_loge("msh: shader failed at 4170"); return VK_ERROR_OUT_OF_HOST_MEMORY; }
+ 
+    (*shader)->fs.has_fdm = fragment_density_map;
+    if (fragment_density_map && dev->physical_device->info->chip < 7)
+--- a/src/freedreno/vulkan/tu_util.cc
++++ b/src/freedreno/vulkan/tu_util.cc
+@@ -57,6 +57,8 @@
+    { "forcecb", TU_DEBUG_FORCE_CONCURRENT_BINNING },
+    { "computeroundrobin", TU_DEBUG_COMPUTE_ROUND_ROBIN },
+    { "gmem_warmup", TU_DEBUG_GMEM_WARMUP },
++   { "slice_fence", TU_DEBUG_SLICE_FENCE },
++   { "slice_wait", TU_DEBUG_SLICE_WAIT },
+    { NULL, 0 }
+ };
+ 
+@@ -73,7 +75,8 @@
+    TU_DEBUG_RAST_ORDER | TU_DEBUG_UNALIGNED_STORE |
+    TU_DEBUG_LOG_SKIP_GMEM_OPS | TU_DEBUG_3D_LOAD | TU_DEBUG_FDM |
+    TU_DEBUG_NO_CONCURRENT_RESOLVES | TU_DEBUG_NO_CONCURRENT_UNRESOLVES |
+-   TU_DEBUG_NO_BIN_MERGING;
++   TU_DEBUG_NO_BIN_MERGING |
++   TU_DEBUG_SLICE_FENCE | TU_DEBUG_SLICE_WAIT;
+ 
+ os_file_notifier_t tu_debug_notifier;
+ struct tu_env tu_env;
+--- a/src/freedreno/vulkan/tu_util.h
++++ b/src/freedreno/vulkan/tu_util.h
+@@ -75,6 +75,8 @@
+    TU_DEBUG_FORCE_CONCURRENT_BINNING = BITFIELD64_BIT(36),
+    TU_DEBUG_COMPUTE_ROUND_ROBIN      = BITFIELD64_BIT(37),
+    TU_DEBUG_GMEM_WARMUP              = BITFIELD64_BIT(38),
++   TU_DEBUG_SLICE_FENCE              = BITFIELD64_BIT(39),
++   TU_DEBUG_SLICE_WAIT               = BITFIELD64_BIT(40),
+ };
+ 
+ struct tu_env {
+--- a/src/gallium/drivers/zink/zink_compiler.c
++++ b/src/gallium/drivers/zink/zink_compiler.c
+@@ -107,6 +107,8 @@
+    PUSHCONST_MEMBER(ZINK_GFX_PUSHCONST_LINE_STIPPLE_PATTERN, line_stipple_pattern);
+    PUSHCONST_MEMBER(ZINK_GFX_PUSHCONST_VIEWPORT_SCALE, viewport_scale);
+    PUSHCONST_MEMBER(ZINK_GFX_PUSHCONST_LINE_WIDTH, line_width);
++   PUSHCONST_MEMBER(ZINK_GFX_PUSHCONST_XFB_EMU_DRAW, xfb_emu_draw);
++   PUSHCONST_MEMBER(ZINK_GFX_PUSHCONST_XFB_EMU_BASE, xfb_emu_base);
+ 
+    pushconst = nir_variable_create(nir, nir_var_mem_push_const,
+                                    glsl_struct_type(fields, ZINK_GFX_PUSHCONST_MAX, "struct", false),
+@@ -5729,6 +5731,11 @@
+ 
+    zs->can_inline = true;
+    zs->nir = nir;
++   if (screen->xfb_emu && nir->info.stage == MESA_SHADER_VERTEX && nir->info.has_transform_feedback_varyings) {
++      zs->xfb_emu = true;
++      for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; i++)
++         zs->xfb_emu_stride[i] = nir->info.xfb_stride[i] * 4;
++   }
+ 
+    if (nir->info.stage != MESA_SHADER_KERNEL)
+       match_tex_dests(nir, zs, true);
+@@ -5769,6 +5776,58 @@
+    }
+ }
+ 
++/* Transform feedback without VK_EXT_transform_feedback: the vertex shader itself writes what is captured into storage buffers 0 to 3.
++ * OpenGL ES 3.0 captures only glDrawArrays*() of points, separate lines and separate triangles, so every vertex has its place:
++ * base + (instance * vertices + vertex - first) * stride + offset
++ */
++static bool
++lower_xfb_emu_instr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
++{
++   if (intr->intrinsic != nir_intrinsic_store_output || !nir_intrinsic_has_io_xfb(intr))
++      return false;
++   nir_io_xfb xfb = nir_intrinsic_io_xfb(intr);
++   bool any = false;
++   for (unsigned i = 0; i < 4; i++)
++      any |= xfb.out[i].num_components > 0;
++   if (!any)
++      return false;
++
++   b->cursor = nir_before_instr(&intr->instr);
++   nir_def *draw = nir_load_push_constant_zink(b, 2, 32, nir_imm_int(b, ZINK_GFX_PUSHCONST_XFB_EMU_DRAW));
++   nir_def *base = nir_load_push_constant_zink(b, 4, 32, nir_imm_int(b, ZINK_GFX_PUSHCONST_XFB_EMU_BASE));
++   nir_def *verts = nir_channel(b, draw, 0);
++   nir_push_if(b, nir_ine_imm(b, verts, 0));
++   nir_def *index = nir_iadd(b, nir_imul(b, nir_load_instance_id(b), verts),
++                             nir_isub(b, nir_load_vertex_id(b), nir_channel(b, draw, 1)));
++   nir_alu_type type = nir_alu_type_get_base_type(nir_intrinsic_src_type(intr));
++   for (unsigned i = 0; i < 4; i++) {
++      unsigned num = xfb.out[i].num_components;
++      if (!num)
++         continue;
++      unsigned buffer = xfb.out[i].buffer;
++      nir_def *value = nir_channels(b, intr->src[0].ssa, nir_component_mask(num) << (i - nir_intrinsic_component(intr)));
++      if (value->bit_size == 16)
++         value = type == nir_type_float ? nir_f2f32(b, value) : type == nir_type_int ? nir_i2i32(b, value) : nir_u2u32(b, value);
++      nir_def *offset = nir_iadd(b, nir_channel(b, base, buffer),
++                                 nir_iadd_imm(b, nir_imul_imm(b, index, b->shader->info.xfb_stride[buffer] * 4),
++                                              xfb.out[i].offset * 4));
++      nir_store_ssbo(b, value, nir_imm_int(b, buffer), offset, .align_mul = 4);
++   }
++   nir_pop_if(b, NULL);
++   memset(&xfb, 0, sizeof(xfb));
++   nir_intrinsic_set_io_xfb(intr, xfb);
++   return true;
++}
++
++static void
++lower_xfb_emu(nir_shader *nir)
++{
++   NIR_PASS(_, nir, nir_shader_intrinsics_pass, lower_xfb_emu_instr, nir_metadata_none, NULL);
++   nir->info.num_ssbos = MAX2(nir->info.num_ssbos, PIPE_MAX_SO_BUFFERS);
++   nir->info.has_transform_feedback_varyings = false;
++   nir->xfb_info = NULL;
++}
++
+ void
+ zink_shader_init(struct zink_screen *screen, struct zink_shader *zs)
+ {
+@@ -5798,6 +5857,8 @@
+          break;
+       }
+    }
++   if (zs->xfb_emu)
++      lower_xfb_emu(nir);
+    if (nir->info.stage < MESA_SHADER_FRAGMENT)
+       nir_gather_xfb_info_from_intrinsics(nir);
+    NIR_PASS(_, nir, fix_vertex_input_locations);
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -194,6 +194,13 @@
+       util_blitter_destroy(ctx->blitter);
+ 
+    pipe_resource_reference(&ctx->dummy_xfb_buffer, NULL);
++   if (ctx->null_sampler)
++      pctx->delete_sampler_state(pctx, ctx->null_sampler);
++   pipe_sampler_view_reference(&ctx->null_view, NULL);
++   pipe_resource_reference(&ctx->null_tex, NULL);
++   pipe_resource_reference(&ctx->null_buffer, NULL);
++   for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; i++)
++      pipe_so_target_reference(&ctx->xfb_emu_targets[i], NULL);
+    zink_resource_reference(&ctx->swapchain, NULL);
+ 
+    zink_descriptors_deinit_bindless(ctx);
+@@ -717,6 +724,30 @@
+    return VK_NULL_HANDLE;
+ }
+ 
++static inline VkBuffer
++null_buffer(struct zink_context *ctx)
++{
++   return ctx->null_buffer ? zink_resource(ctx->null_buffer)->obj->buffer : VK_NULL_HANDLE;
++}
++
++static inline VkImageView
++null_image(struct zink_context *ctx)
++{
++   return ctx->null_view ? zink_sampler_view(ctx->null_view)->image_view->image_view : VK_NULL_HANDLE;
++}
++
++static inline VkBufferView
++null_texels(struct zink_context *ctx)
++{
++   return ctx->null_bv ? ctx->null_bv->buffer_view : VK_NULL_HANDLE;
++}
++
++static inline VkSampler
++null_sampler(struct zink_context *ctx)
++{
++   return ctx->null_sampler ? ((struct zink_sampler_state *)ctx->null_sampler)->sampler : VK_NULL_HANDLE;
++}
++
+ ALWAYS_INLINE static struct zink_resource *
+ update_descriptor_state_ubo_db(struct zink_context *ctx, mesa_shader_stage shader, unsigned slot, struct zink_resource *res)
+ {
+@@ -756,7 +787,8 @@
+       }
+ #endif
+    } else {
+-      ctx->di.t.ubos[shader][slot].buffer = VK_NULL_HANDLE;
++      ctx->di.t.ubos[shader][slot].buffer = null_buffer(ctx);
++      ctx->di.t.ubos[shader][slot].offset = 0;
+       ctx->di.t.ubos[shader][slot].range = VK_WHOLE_SIZE;
+    }
+    return res;
+@@ -785,7 +817,8 @@
+       ctx->di.t.ssbos[shader][slot].buffer = res->obj->buffer;
+       ctx->di.t.ssbos[shader][slot].range = ctx->ssbos[shader][slot].buffer_size;
+    } else {
+-      ctx->di.t.ssbos[shader][slot].buffer = VK_NULL_HANDLE;
++      ctx->di.t.ssbos[shader][slot].buffer = null_buffer(ctx);
++      ctx->di.t.ssbos[shader][slot].offset = 0;
+       ctx->di.t.ssbos[shader][slot].range = VK_WHOLE_SIZE;
+    }
+    return res;
+@@ -832,13 +865,15 @@
+          }
+       }
+    } else {
+-      ctx->di.textures[shader][slot].imageView = VK_NULL_HANDLE;
+-      ctx->di.textures[shader][slot].imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++      ctx->di.textures[shader][slot].imageView = null_image(ctx);
++      ctx->di.textures[shader][slot].imageLayout = ctx->null_view ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
++      if (!ctx->di.textures[shader][slot].sampler)
++         ctx->di.textures[shader][slot].sampler = null_sampler(ctx);
+       if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB) {
+          ctx->di.db.tbos[shader][slot].address = 0;
+          ctx->di.db.tbos[shader][slot].range = VK_WHOLE_SIZE;
+       } else {
+-         ctx->di.t.tbos[shader][slot] = VK_NULL_HANDLE;
++         ctx->di.t.tbos[shader][slot] = null_texels(ctx);
+       }
+    }
+    return res;
+@@ -875,11 +910,15 @@
+       }
+    } else {
+       memset(&ctx->di.images[shader][slot], 0, sizeof(ctx->di.images[shader][slot]));
++      if (ctx->null_view) {
++         ctx->di.images[shader][slot].imageView = null_image(ctx);
++         ctx->di.images[shader][slot].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
++      }
+       if (zink_descriptor_mode == ZINK_DESCRIPTOR_MODE_DB) {
+          ctx->di.db.texel_images[shader][slot].address = 0;
+          ctx->di.db.texel_images[shader][slot].range = VK_WHOLE_SIZE;
+       } else {
+-         ctx->di.t.texel_images[shader][slot] = VK_NULL_HANDLE;
++         ctx->di.t.texel_images[shader][slot] = null_texels(ctx);
+       }
+    }
+    return res;
+@@ -923,7 +962,7 @@
+                ctx->di.textures[shader][start_slot + i].sampler = state->sampler_clamped;
+          }
+       } else {
+-         ctx->di.textures[shader][start_slot + i].sampler = VK_NULL_HANDLE;
++         ctx->di.textures[shader][start_slot + i].sampler = null_sampler(ctx);
+       }
+    }
+    ctx->di.num_samplers[shader] = start_slot + num_samplers;
+@@ -1654,7 +1693,7 @@
+          buffers[i] = res->obj->buffer;
+          buffer_offsets[i] = vb->buffer_offset;
+       } else {
+-         buffers[i] = VK_NULL_HANDLE;
++         buffers[i] = null_buffer(ctx);
+          buffer_offsets[i] = 0;
+       }
+    }
+@@ -3177,7 +3216,7 @@
+          return false;
+       zink_batch_no_rp(ctx);
+       ctx->di.fbfetch.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+-      ctx->di.fbfetch.imageView = VK_NULL_HANDLE;
++      ctx->di.fbfetch.imageView = null_image(ctx);
+       ctx->invalidate_descriptor_state(ctx, MESA_SHADER_FRAGMENT, ZINK_DESCRIPTOR_TYPE_UBO, 0, 1);
+       ctx->dynamic_fb.flags[0].flags &= ~VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
+       return true;
+@@ -3198,7 +3237,7 @@
+          zink_set_fs_base_key(ctx)->fbfetch_ms = fbfetch_ms;
+       ctx->dynamic_fb.flags[0].flags |= VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
+    } else {
+-      ctx->di.fbfetch.imageView = VK_NULL_HANDLE;
++      ctx->di.fbfetch.imageView = null_image(ctx);
+       ctx->dynamic_fb.flags[0].flags &= ~VK_RENDERING_ATTACHMENT_INPUT_ATTACHMENT_FEEDBACK_BIT_KHR;
+    }
+    bool ret = false;
+@@ -5165,6 +5204,29 @@
+ {
+    struct zink_context *ctx = zink_context(pctx);
+ 
++   if (zink_screen(pctx->screen)->xfb_emu) {
++      struct pipe_shader_buffer sb[PIPE_MAX_SO_BUFFERS] = {0};
++      const unsigned align = MAX2(zink_screen(pctx->screen)->info.props.limits.minStorageBufferOffsetAlignment, 4);
++      unsigned mask = 0;
++      for (unsigned i = 0; i < PIPE_MAX_SO_BUFFERS; i++) {
++         struct zink_so_target *t = i < num_targets ? zink_so_target(targets[i]) : NULL;
++         if (t && t->base.buffer) {
++            unsigned rest = t->base.buffer_offset % align;
++            if (offsets[i] != (unsigned)-1)
++               t->emu_offset = rest + offsets[i];
++            sb[i].buffer = t->base.buffer;
++            sb[i].buffer_offset = t->base.buffer_offset - rest;
++            sb[i].buffer_size = t->base.buffer_size + rest;
++            mask |= BITFIELD_BIT(i);
++         }
++         pipe_so_target_reference(&ctx->xfb_emu_targets[i], t ? &t->base : NULL);
++      }
++      if (num_targets || ctx->num_xfb_emu_targets)
++         pctx->set_shader_buffers(pctx, MESA_SHADER_VERTEX, 0, PIPE_MAX_SO_BUFFERS, sb, mask);
++      ctx->num_xfb_emu_targets = num_targets;
++      return;
++   }
++
+    /* always set counter_buffer_valid=false on unbind:
+     * - on resume (indicated by offset==-1), set counter_buffer_valid=true
+     * - otherwise the counter buffer is invalidated
+@@ -6247,9 +6309,7 @@
+    ctx->gfx_pipeline_state.dyn_state2.vertices_per_patch = 1;
+    ctx->gfx_pipeline_state.uses_dynamic_stride = screen->info.have_EXT_extended_dynamic_state ||
+                                                  screen->info.have_EXT_vertex_input_dynamic_state;
+-#if defined(MVK_VERSION)
+    ctx->gfx_pipeline_state.uses_dynamic_stride = ctx->gfx_pipeline_state.uses_dynamic_stride && screen->have_dynamic_state_vertex_input_binding_stride;
+-#endif
+    ctx->compute_pipeline_state.dirty = true;
+    ctx->rp_changed = true;
+    zink_mark_atom_dirty(ctx, ZINK_ATOM_SAMPLE_MASK);
+@@ -6436,6 +6496,15 @@
+          PIPE_BIND_STREAM_OUTPUT, PIPE_USAGE_IMMUTABLE, sizeof(data));
+       if (!ctx->dummy_xfb_buffer)
+          goto fail;
++      if (!screen->info.rb2_feats.nullDescriptor) {
++         ctx->null_buffer = pipe_buffer_create(&screen->base, PIPE_BIND_CONSTANT_BUFFER | PIPE_BIND_SHADER_BUFFER | PIPE_BIND_VERTEX_BUFFER, PIPE_USAGE_STAGING, 65536);
++         struct pipe_transfer *xfer;
++         void *map = ctx->null_buffer ? pipe_buffer_map(&ctx->base, ctx->null_buffer, PIPE_MAP_WRITE | PIPE_MAP_UNSYNCHRONIZED, &xfer) : NULL;
++         if (!map)
++            goto fail;
++         memset(map, 0, 65536);
++         pipe_buffer_unmap(&ctx->base, xfer);
++      }
+    }
+    if (!is_copy_only) {
+       if (!zink_descriptors_init(ctx))
+@@ -6499,6 +6568,32 @@
+          VKCTX(CmdSetPatchControlPointsEXT)(ctx->bs->cmdbuf, 1);
+          VKCTX(CmdSetPatchControlPointsEXT)(ctx->bs->reordered_cmdbuf, 1);
+       }
++   }
++   if (!is_copy_only && !screen->info.rb2_feats.nullDescriptor) {
++      const struct pipe_resource tt = {
++         .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R8G8B8A8_UNORM, .width0 = 1, .height0 = 1, .depth0 = 1, .array_size = 1,
++         .bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_IMAGE | PIPE_BIND_RENDER_TARGET,
++      };
++      const struct pipe_sampler_state ts = {.wrap_s = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_t = PIPE_TEX_WRAP_CLAMP_TO_EDGE, .wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE};
++      const uint32_t none = 0;
++      struct pipe_box box;
++      struct pipe_sampler_view tv;
++      ctx->null_tex = pscreen->resource_create(pscreen, &tt);
++      if (!ctx->null_tex)
++         goto fail;
++      u_box_2d(0, 0, 1, 1, &box);
++      ctx->base.texture_subdata(&ctx->base, ctx->null_tex, 0, PIPE_MAP_WRITE, &box, &none, 4, 4);
++      u_sampler_view_default_template(&tv, ctx->null_tex, tt.format);
++      ctx->null_view = ctx->base.create_sampler_view(&ctx->base, ctx->null_tex, &tv);
++      ctx->null_bv = get_buffer_view(ctx, zink_resource(ctx->null_buffer), tt.format, 0, 65536);
++      ctx->null_sampler = ctx->base.create_sampler_state(&ctx->base, &ts);
++      if (!ctx->null_view || !ctx->null_bv || !ctx->null_sampler)
++         goto fail;
++      if (!zink_sampler_view(ctx->null_view)->image_view)
++         init_sampler_view(ctx, zink_sampler_view(ctx->null_view));
++      if (!zink_sampler_view(ctx->null_view)->image_view)
++         goto fail;
++      ctx->di.fbfetch.imageView = null_image(ctx);
+    }
+    if (!is_copy_only) {
+       for (unsigned i = 0; i < MESA_SHADER_MESH_STAGES; i++) {
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -191,6 +191,31 @@
+    }
+ }
+ 
++/* draws whose vertex shader writes the captured outputs itself (lower_xfb_emu) */
++static void
++draw_xfb_emu(struct zink_context *ctx, const struct pipe_draw_info *dinfo, const struct pipe_draw_start_count_bias *draws, unsigned num_draws)
++{
++   const struct zink_shader *vs = ctx->gfx_stages[MESA_SHADER_VERTEX];
++   const unsigned vpp = MAX2(mesa_vertices_per_prim((enum mesa_prim)dinfo->mode), 1);
++   for (unsigned i = 0; i < num_draws; i++) {
++      const unsigned prims = draws[i].count / vpp, verts = prims * vpp;
++      if (!verts || !dinfo->instance_count)
++         continue;
++      uint32_t pc[6] = {verts, draws[i].start, 0, 0, 0, 0};
++      for (unsigned j = 0; j < ctx->num_xfb_emu_targets; j++) {
++         struct zink_so_target *t = zink_so_target(ctx->xfb_emu_targets[j]);
++         if (!t)
++            continue;
++         pc[2 + j] = t->emu_offset;
++         t->emu_offset += verts * dinfo->instance_count * vs->xfb_emu_stride[j];
++      }
++      VKCTX(CmdPushConstants)(ctx->bs->cmdbuf, ctx->curr_program->base.layout, VK_SHADER_STAGE_ALL_GRAPHICS,
++                              offsetof(struct zink_gfx_push_constant, xfb_emu_draw), sizeof(pc), pc);
++      VKCTX(CmdDraw)(ctx->bs->cmdbuf, verts, dinfo->instance_count, draws[i].start, dinfo->start_instance);
++      ctx->xfb_emu_prims += (uint64_t)prims * dinfo->instance_count;
++   }
++}
++
+ template <zink_multidraw HAS_MULTIDRAW>
+ ALWAYS_INLINE static void
+ draw(struct zink_context *ctx,
+@@ -743,6 +768,13 @@
+    }
+ 
+    work_count += num_draws;
++   const bool xfb_emu = ctx->gfx_stages[MESA_SHADER_VERTEX]->xfb_emu;
++   if (unlikely(xfb_emu)) {
++      /* off, unless draw_xfb_emu() says otherwise */
++      static const uint32_t none[2] = {0, 0};
++      VKCTX(CmdPushConstants)(bs->cmdbuf, ctx->curr_program->base.layout, VK_SHADER_STAGE_ALL_GRAPHICS,
++                              offsetof(struct zink_gfx_push_constant, xfb_emu_draw), sizeof(none), none);
++   }
+    if (index_size > 0) {
+       if (dindirect && dindirect->buffer) {
+          assert(num_draws == 1);
+@@ -793,6 +825,8 @@
+                                            dindirect->draw_count, dindirect->stride);
+          } else
+             VKCTX(CmdDrawIndirect)(bs->cmdbuf, indirect->obj->buffer, dindirect->offset, dindirect->draw_count, dindirect->stride);
++      } else if (unlikely(xfb_emu && ctx->num_xfb_emu_targets && !ctx->blitting)) {
++         draw_xfb_emu(ctx, dinfo, draws, num_draws);
+       } else {
+          draw<HAS_MULTIDRAW>(ctx, dinfo, draws, num_draws, drawid_offset, needs_drawid);
+       }
+--- a/src/gallium/drivers/zink/zink_instance.py
++++ b/src/gallium/drivers/zink/zink_instance.py
+@@ -49,6 +49,7 @@
+     Extension("VK_KHR_wayland_surface"),
+     Extension("VK_KHR_xcb_surface"),
+     Extension("VK_KHR_win32_surface"),
++    Extension("VK_OHOS_surface"),
+     Extension("VK_EXT_swapchain_colorspace"),
+ ]
+ 
+--- a/src/gallium/drivers/zink/zink_kopper.c
++++ b/src/gallium/drivers/zink/zink_kopper.c
+@@ -80,6 +80,11 @@
+       cdt->type = KOPPER_WIN32;
+       break;
+ #endif
++#ifdef VK_USE_PLATFORM_OHOS
++   case VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS:
++      cdt->type = KOPPER_OHOS;
++      break;
++#endif
+    default:
+       UNREACHABLE("unsupported!");
+    }
+@@ -119,6 +124,13 @@
+       break;
+    }
+ #endif
++#ifdef VK_USE_PLATFORM_OHOS
++   case VK_STRUCTURE_TYPE_SURFACE_CREATE_INFO_OHOS: {
++      VkSurfaceCreateInfoOHOS *ohos = (VkSurfaceCreateInfoOHOS *)&cdt->info.bos;
++      error = VKSCR(CreateSurfaceOHOS)(screen->instance, ohos, NULL, &surface);
++      break;
++   }
++#endif
+    default:
+       UNREACHABLE("unsupported!");
+    }
+@@ -245,6 +257,13 @@
+    case KOPPER_WIN32: {
+       VkWin32SurfaceCreateInfoKHR *win32 = (VkWin32SurfaceCreateInfoKHR *)&cdt->info.bos;
+       he = _mesa_hash_table_search(&screen->dts, win32->hwnd);
++      break;
++   }
++#endif
++#ifdef VK_USE_PLATFORM_OHOS
++   case KOPPER_OHOS: {
++      VkSurfaceCreateInfoOHOS *ohos = (VkSurfaceCreateInfoOHOS *)&cdt->info.bos;
++      he = _mesa_hash_table_search(&screen->dts, ohos->window);
+       break;
+    }
+ #endif
+@@ -320,7 +339,9 @@
+    }
+    cswap->scci.presentMode = cdt->present_mode;
+    cswap->scci.minImageCount = cdt->caps.minImageCount;
+-   cswap->scci.preTransform = cdt->caps.currentTransform;
++   /* nothing here draws turned for a window on its side: the system has to turn the picture */
++   cswap->scci.preTransform = cdt->caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ?
++                              VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : cdt->caps.currentTransform;
+    if (cdt->formats[1])
+       cswap->scci.pNext = &cdt->format_list;
+ 
+@@ -328,6 +349,7 @@
+    switch (cdt->type) {
+    case KOPPER_X11:
+    case KOPPER_WIN32:
++   case KOPPER_OHOS:
+       /* With Xcb, minImageExtent, maxImageExtent, and currentExtent must always equal the window size.
+        * ...
+        * Due to above restrictions, it is only possible to create a new swapchain on this
+@@ -465,6 +487,7 @@
+             break;
+          case KOPPER_WAYLAND:
+          case KOPPER_WIN32:
++         case KOPPER_OHOS:
+             _mesa_hash_table_init(&screen->dts, screen, _mesa_hash_pointer, _mesa_key_pointer_equal);
+             break;
+          default:
+@@ -537,6 +560,13 @@
+       break;
+    }
+ #endif
++#ifdef VK_USE_PLATFORM_OHOS
++   case KOPPER_OHOS: {
++      VkSurfaceCreateInfoOHOS *ohos = (VkSurfaceCreateInfoOHOS *)&cdt->info.bos;
++      _mesa_hash_table_insert(&screen->dts, ohos->window, cdt);
++      break;
++   }
++#endif
+    default:
+       UNREACHABLE("unsupported!");
+    }
+--- a/src/gallium/drivers/zink/zink_kopper.h
++++ b/src/gallium/drivers/zink/zink_kopper.h
+@@ -76,7 +76,8 @@
+ enum kopper_type {
+    KOPPER_X11,
+    KOPPER_WAYLAND,
+-   KOPPER_WIN32
++   KOPPER_WIN32,
++   KOPPER_OHOS
+ };
+ 
+ struct kopper_displaytarget
+--- a/src/gallium/drivers/zink/zink_program_state.hpp
++++ b/src/gallium/drivers/zink/zink_program_state.hpp
+@@ -187,9 +187,7 @@
+             state->final_hash ^= state->vertex_hash;
+          /* even if dynamic stride is available, it may not be usable with the current pipeline */
+          if (DYNAMIC_STATE != ZINK_NO_DYNAMIC_STATE)
+-#if defined(MVK_VERSION)
+             if (screen->have_dynamic_state_vertex_input_binding_stride)
+-#endif
+             uses_dynamic_stride = check_vertex_strides(ctx);
+          if (!uses_dynamic_stride) {
+             uint32_t hash = 0;
+--- a/src/gallium/drivers/zink/zink_query.c
++++ b/src/gallium/drivers/zink/zink_query.c
+@@ -93,8 +93,17 @@
+ 
+    struct zink_resource *predicate;
+    bool predicate_dirty;
++   uint64_t emu; /* transform feedback emulation: primitives counted by the CPU */
+ };
+ 
++/* what the emulation of transform feedback answers without the GPU */
++static bool
++is_emu_query(struct pipe_screen *pscreen, unsigned type)
++{
++   return zink_screen(pscreen)->xfb_emu &&
++          (type == PIPE_QUERY_PRIMITIVES_EMITTED || type == PIPE_QUERY_SO_OVERFLOW_ANY_PREDICATE || type == PIPE_QUERY_SO_OVERFLOW_PREDICATE);
++}
++
+ static const struct pipe_driver_query_info zink_specific_queries[] = {
+    {"render-passes", ZINK_QUERY_RENDER_PASSES, { 0 }},
+    {"submits-per-frame", ZINK_QUERY_SUBMITS_PER_FRAME, { 0 }},
+@@ -527,7 +536,7 @@
+    if (query->type >= PIPE_QUERY_DRIVER_SPECIFIC)
+       return (struct pipe_query *)query;
+ 
+-   if (query->type == PIPE_QUERY_GPU_FINISHED || query->type == PIPE_QUERY_TIMESTAMP_DISJOINT)
++   if (query->type == PIPE_QUERY_GPU_FINISHED || query->type == PIPE_QUERY_TIMESTAMP_DISJOINT || is_emu_query(pctx->screen, query_type))
+       return (struct pipe_query *)query;
+    query->vkqtype = convert_query_type(screen, query_type, &query->precise);
+    if (query->vkqtype == -1)
+@@ -984,6 +993,11 @@
+    struct zink_query *query = (struct zink_query *)q;
+    struct zink_context *ctx = zink_context(pctx);
+ 
++   if (is_emu_query(pctx->screen, query->type)) {
++      query->emu = ctx->xfb_emu_prims;
++      return true;
++   }
++
+    /* drop all past results */
+    reset_qbo(query);
+ 
+@@ -1079,6 +1093,10 @@
+    }
+    if (query->type == PIPE_QUERY_TIMESTAMP_DISJOINT || query->type >= PIPE_QUERY_DRIVER_SPECIFIC)
+       return true;
++   if (is_emu_query(pctx->screen, query->type)) {
++      query->emu = ctx->xfb_emu_prims - query->emu;
++      return true;
++   }
+ 
+    if (query->type == PIPE_QUERY_GPU_FINISHED) {
+       pctx->flush(pctx, &query->fence, PIPE_FLUSH_DEFERRED);
+@@ -1146,6 +1164,14 @@
+       result->b = pscreen->fence_finish(pscreen, query->base.flushed ? NULL : pctx,
+                                         query->fence, wait ? OS_TIMEOUT_INFINITE : 0);
+       return result->b;
++   }
++
++   if (is_emu_query(pctx->screen, query->type)) {
++      if (query->type == PIPE_QUERY_PRIMITIVES_EMITTED)
++         result->u64 = query->emu;
++      else
++         result->b = false; /* OpenGL ES refuses a draw that does not fit */
++      return true;
+    }
+ 
+    if (query->type == ZINK_QUERY_RENDER_PASSES) {
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -1210,7 +1210,8 @@
+ 
+    case PIPE_TEXTURE_3D:
+       ici->imageType = VK_IMAGE_TYPE_3D;
+-      if (!(templ->flags & PIPE_RESOURCE_FLAG_SPARSE)) {
++      /* MoltenVK without heaps refuses such images: then their layers cannot be drawn to, but they can be used */
++      if (!(templ->flags & PIPE_RESOURCE_FLAG_SPARSE) && zink_driverid(screen) != VK_DRIVER_ID_MOLTENVK) {
+          ici->flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+       }
+       if (!(templ->flags & PIPE_RESOURCE_FLAG_SPARSE) || screen->info.maint9_props.image2DViewOf3DSparse) {
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -81,7 +81,7 @@
+ #ifdef ZINK_VULKAN_LOADER_DIR
+ #define VK_LIBNAME_ABSOLUTE ZINK_VULKAN_LOADER_DIR "/libvulkan.1.dylib"
+ #endif
+-#elif defined(HAVE_ANDROID_PLATFORM)
++#elif defined(HAVE_ANDROID_PLATFORM) || defined(MSH_OHOS)
+ #define VK_LIBNAME "libvulkan.so"
+ #else
+ #define VK_LIBNAME "libvulkan.so.1"
+@@ -662,7 +662,8 @@
+       case MESA_SHADER_TESS_CTRL:
+       case MESA_SHADER_TESS_EVAL:
+       case MESA_SHADER_GEOMETRY:
+-         if (!screen->info.feats.features.vertexPipelineStoresAndAtomics)
++         /* the emulation of transform feedback has the storage buffers of vertex shaders for itself */
++         if (!screen->info.feats.features.vertexPipelineStoresAndAtomics || screen->xfb_emu)
+             caps->max_shader_buffers = 0;
+          break;
+       case MESA_SHADER_FRAGMENT:
+@@ -985,9 +986,9 @@
+ 
+    caps->max_stream_output_buffers =
+       screen->info.have_EXT_transform_feedback ?
+-      screen->info.tf_props.maxTransformFeedbackBuffers : 0;
++      screen->info.tf_props.maxTransformFeedbackBuffers : screen->xfb_emu ? PIPE_MAX_SO_BUFFERS : 0;
+    caps->stream_output_pause_resume =
+-   caps->stream_output_interleave_buffers = screen->info.have_EXT_transform_feedback;
++   caps->stream_output_interleave_buffers = screen->info.have_EXT_transform_feedback || screen->xfb_emu;
+ 
+    caps->max_texture_array_layers = screen->info.props.limits.maxImageArrayLayers;
+ 
+@@ -1203,7 +1204,9 @@
+    }
+ 
+    caps->dmabuf =
+-#if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
++#ifdef MSH_OHOS /* the picture buffers of HarmonyOS are dma-bufs; their fences travel beside them, so nothing of libdrm is needed */
++      screen->info.have_KHR_external_memory_fd && screen->info.have_EXT_external_memory_dma_buf ? 1 | 2 : 0;
++#elif defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
+       screen->info.have_KHR_external_memory_fd &&
+       screen->info.have_EXT_external_memory_dma_buf &&
+       screen->info.have_EXT_queue_family_foreign
+@@ -3892,7 +3895,11 @@
+       goto fail;
+    }
+ 
+-   if (!screen->info.rb2_feats.nullDescriptor) {
++   /* Metal drivers exist that ignore the stride given with a vertex buffer (attributeStride:) and read far outside of it: strides go into the pipeline */
++   if (zink_driverid(screen) == VK_DRIVER_ID_MOLTENVK)
++      screen->have_dynamic_state_vertex_input_binding_stride = false;
++   /* without nullDescriptor (Metal): the context fills empty slots with ctx->null_buffer, null_view... */
++   if (!screen->info.rb2_feats.nullDescriptor && zink_driverid(screen) != VK_DRIVER_ID_MOLTENVK) {
+       mesa_loge("Zink requires the nullDescriptor feature of KHR/EXT robustness2.");
+       goto fail;
+    }
+@@ -3984,6 +3991,9 @@
+ 
+    check_hic_shader_read(screen);
+ 
++   screen->xfb_emu = debug_get_bool_option("ZINK_XFB_EMU", !screen->info.have_EXT_transform_feedback) && screen->info.feats.features.vertexPipelineStoresAndAtomics;
++   if (screen->xfb_emu)
++      screen->info.have_EXT_transform_feedback = false;
+    init_driver_workarounds(screen);
+    disable_features(screen);
+ 
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -873,6 +873,8 @@
+    nir_shader *nir;
+ 
+    uint16_t xfb_stride[PIPE_MAX_SO_BUFFERS];
++   uint16_t xfb_emu_stride[PIPE_MAX_SO_BUFFERS]; /* bytes; set when transform feedback is emulated for this vertex shader */
++   bool xfb_emu;
+ 
+    struct {
+       int index;
+@@ -1050,6 +1052,8 @@
+    uint32_t line_stipple_pattern;
+    float viewport_scale[2];
+    float line_width;
++   uint32_t xfb_emu_draw[2]; /* vertices per instance (0: not capturing), first vertex */
++   uint32_t xfb_emu_base[4]; /* bytes into each target */
+ };
+ 
+ /* The order of the enums MUST match the order of the zink_gfx_push_constant
+@@ -1064,6 +1068,8 @@
+    ZINK_GFX_PUSHCONST_LINE_STIPPLE_PATTERN,
+    ZINK_GFX_PUSHCONST_VIEWPORT_SCALE,
+    ZINK_GFX_PUSHCONST_LINE_WIDTH,
++   ZINK_GFX_PUSHCONST_XFB_EMU_DRAW,
++   ZINK_GFX_PUSHCONST_XFB_EMU_BASE,
+    ZINK_GFX_PUSHCONST_MAX
+ };
+ 
+@@ -1509,6 +1515,8 @@
+ 
+ struct zink_screen {
+    struct pipe_screen base;
++   /* no VK_EXT_transform_feedback: vertex shaders write the captured outputs into storage buffers (enough for OpenGL ES 3) */
++   bool xfb_emu;
+ 
+    const char *vendor_name;
+    const char *device_name;
+@@ -1846,6 +1854,7 @@
+    VkDeviceSize counter_buffer_offset;
+    uint32_t stride;
+    bool counter_buffer_valid;
++   uint32_t emu_offset; /* transform feedback emulation: where the next draw writes, in bytes from the start of the ssbo binding */
+ };
+ 
+ static inline struct zink_so_target *
+@@ -2185,6 +2194,11 @@
+    } hud;
+ 
+    struct pipe_resource *dummy_xfb_buffer;
++   /* where the driver has no null descriptors: what empty slots hold instead (all zero) */
++   struct pipe_resource *null_buffer, *null_tex;
++   struct pipe_sampler_view *null_view;
++   struct zink_buffer_view *null_bv;
++   void *null_sampler;
+ 
+    unsigned buffer_rebind_counter;
+    unsigned image_rebind_counter;
+@@ -2267,6 +2281,10 @@
+    uint32_t num_so_targets;
+    struct pipe_stream_output_target *so_targets[PIPE_MAX_SO_BUFFERS];
+    bool dirty_so_targets;
++   /* transform feedback emulation: the targets live here, num_so_targets stays 0 */
++   uint32_t num_xfb_emu_targets;
++   struct pipe_stream_output_target *xfb_emu_targets[PIPE_MAX_SO_BUFFERS];
++   uint64_t xfb_emu_prims;
+ 
+    /* app thread: tc calls create_blend_state and create_vertex_elements_state directly */
+    uint32_t blend_state_counter;
+--- a/src/gallium/frontends/dri/dri_screen.c
++++ b/src/gallium/frontends/dri/dri_screen.c
+@@ -68,6 +68,10 @@
+    const __DRIimageLoaderExtension *image_loader = screen->loader.image;
+    const __DRIkopperLoaderExtension *kopper_loader = screen->loader.kopper;
+ 
++#ifdef MSH_OHOS
++   if (!image_loader)
++      return cap == DRI_LOADER_CAP_RGBA_ORDERING || cap == DRI_LOADER_CAP_FP16;
++#endif
+    if (image_loader && image_loader->getCapability)
+       return image_loader->getCapability(screen->loaderPrivate, cap);
+ 
+@@ -654,6 +658,9 @@
+    screen->has_reset_status_query = pscreen->caps.device_reset_status_query;
+    screen->has_multibuffer = has_multibuffer;
+ 
++#ifdef MSH_OHOS
++   screen->dmabuf_import = pscreen->caps.dmabuf & 1;
++#endif
+ #ifdef HAVE_LIBDRM
+    unsigned dmabuf_caps = pscreen->caps.dmabuf;
+    if (dmabuf_caps & DRM_PRIME_CAP_IMPORT)
+--- a/src/mesa/main/fbobject.c
++++ b/src/mesa/main/fbobject.c
+@@ -4143,7 +4143,9 @@
+    if (samples > 0) {
+       const struct gl_texture_image *texImage =
+          texObj->Image[_mesa_tex_target_to_face(target)][level];
+-      assert(texImage);
++      /* a texture without storage may be attached; the framebuffer is just incomplete */
++      if (!texImage)
++         return true;
+       GLenum sample_count_error =
+          _mesa_check_sample_count(ctx, target, texImage->InternalFormat,
+                                  samples);
+--- a/src/mesa/main/shader_types.h
++++ b/src/mesa/main/shader_types.h
+@@ -199,6 +199,7 @@
+     * A bitmask of gl_advanced_blend_mode values
+     */
+    GLbitfield BlendSupport;
++   bool OldDualSource;     /**< see shader_info::fs::old_dual_source */
+ 
+    struct nir_shader *nir;
+    struct ir_exec_list *ir;
+--- a/src/mesa/main/state.c
++++ b/src/mesa/main/state.c
+@@ -254,6 +254,7 @@
+    if (prevGP) BITSET_COPY(prev_gp_affected_states, prevGP->affected_states);
+    st_state_bitset prev_fp_affected_states = {0};
+    if (prevFP) BITSET_COPY(prev_fp_affected_states, prevFP->affected_states);
++   const bool prev_old_dual = prevFP && prevFP->info.fs.old_dual_source;
+    st_state_bitset prev_cp_affected_states = {0};
+    if (prevCP) BITSET_COPY(prev_cp_affected_states, prevCP->affected_states);
+    st_state_bitset prev_tp_affected_states = {0};
+@@ -339,6 +340,9 @@
+    bool tep_changed = ctx->TessEvalProgram._Current != prevTEP;
+    bool gp_changed = ctx->GeometryProgram._Current != prevGP;
+    bool fp_changed = ctx->FragmentProgram._Current != prevFP;
++   if (fp_changed && (prev_old_dual || (ctx->FragmentProgram._Current &&
++                      ctx->FragmentProgram._Current->info.fs.old_dual_source)))
++      ST_SET_STATE(ctx->NewDriverState, ST_NEW_BLEND); /* see st_atom_blend.c */
+    bool cp_changed = ctx->ComputeProgram._Current != prevCP;
+    bool tp_changed = ctx->TaskProgram._Current != prevTP;
+    bool mp_changed = ctx->MeshProgram._Current != prevMP;
+--- a/src/mesa/state_tracker/st_atom_blend.c
++++ b/src/mesa/state_tracker/st_atom_blend.c
+@@ -326,6 +326,22 @@
+                translate_blend(ctx->Color.Blend[j].DstA);
+          }
+ 
++         /* HarmonyOS: HiShell, the terminal, gives its text's coverage as the
++          * second colour, but asks for GL_SRC_COLOR where GL_SRC1_COLOR is
++          * meant.  With Huawei's driver that shows text, by the book boxes.
++          */
++         const struct gl_program *fp = ctx->FragmentProgram._Current;
++         if (fp && fp->info.fs.old_dual_source &&
++             blend->rt[i].rgb_src_factor == PIPE_BLENDFACTOR_SRC_COLOR &&
++             blend->rt[i].rgb_dst_factor == PIPE_BLENDFACTOR_INV_SRC_COLOR) {
++            blend->rt[i].rgb_src_factor = PIPE_BLENDFACTOR_SRC1_COLOR;
++            blend->rt[i].rgb_dst_factor = PIPE_BLENDFACTOR_INV_SRC1_COLOR;
++            if (blend->rt[i].alpha_src_factor == PIPE_BLENDFACTOR_SRC_COLOR)
++               blend->rt[i].alpha_src_factor = PIPE_BLENDFACTOR_SRC1_COLOR;
++            if (blend->rt[i].alpha_dst_factor == PIPE_BLENDFACTOR_INV_SRC_COLOR)
++               blend->rt[i].alpha_dst_factor = PIPE_BLENDFACTOR_INV_SRC1_COLOR;
++         }
++
+          if (ctx->DrawBuffer->_BlendForceAlphaToOneDraw & (1 << i)) {
+             struct pipe_rt_blend_state *rt = &blend->rt[i];
+             rt->rgb_src_factor = fix_xrgb_alpha(rt->rgb_src_factor);
+--- a/src/util/compress.c
++++ b/src/util/compress.c
+@@ -21,7 +21,37 @@
+  * IN THE SOFTWARE.
+  */
+ 
+-#ifdef HAVE_COMPRESSION
++#if defined(MSH_OHOS)
++/* No library for it here, and the phone's storage is fast: shaders are kept as they are. */
++#include <string.h>
++#include "util/compress.h"
++
++size_t
++util_compress_max_compressed_len(size_t in_data_size)
++{
++   return in_data_size;
++}
++
++size_t
++util_compress_deflate(const uint8_t *in_data, size_t in_data_size,
++                      uint8_t *out_data, size_t out_buff_size)
++{
++   if (out_buff_size < in_data_size)
++      return 0;
++   memcpy(out_data, in_data, in_data_size);
++   return in_data_size;
++}
++
++bool
++util_compress_inflate(const uint8_t *in_data, size_t in_data_size,
++                      uint8_t *out_data, size_t out_data_size)
++{
++   if (in_data_size != out_data_size)
++      return false;
++   memcpy(out_data, in_data, in_data_size);
++   return true;
++}
++#elif defined(HAVE_COMPRESSION)
+ 
+ #include <assert.h>
+ 
+--- a/src/util/disk_cache_os.c
++++ b/src/util/disk_cache_os.c
+@@ -989,6 +989,12 @@
+ 
+    const char *path = os_get_option_secure("MESA_SHADER_CACHE_DIR");
+ 
++#ifdef MSH_OHOS
++   /* one place that every process of HarmonyOS sees, also from inside an app's own view of the files */
++   if (!path)
++      path = "/dev/msh_shaders";
++#endif
++
+    if (!path) {
+       path = os_get_option_secure("MESA_GLSL_CACHE_DIR");
+       if (path)
+--- a/src/util/log.c
++++ b/src/util/log.c
+@@ -158,7 +158,7 @@
+       } else {
+          const char *log_file = os_get_option("MESA_LOG_FILE");
+          if (log_file)
+-            fp = fopen(log_file, "w");
++            fp = fopen(log_file, "a");
+       }
+ 
+       if (fp) {
+--- a/src/vulkan/runtime/vk_device.c
++++ b/src/vulkan/runtime/vk_device.c
+@@ -440,6 +440,15 @@
+                     const char *file, int line,
+                     const char *msg, ...)
+ {
++   {
++      char buf[512];
++      va_list ap_log;
++      va_start(ap_log, msg);
++      vsnprintf(buf, sizeof(buf), msg, ap_log);
++      va_end(ap_log);
++      mesa_loge("lost: %s:%d: %s", file, line, buf);
++   }
++
+    /* This flushes out any per-queue device lost messages */
+    if (vk_device_is_lost(device))
+       return VK_ERROR_DEVICE_LOST;
+--- a/src/vulkan/runtime/vk_nir.c
++++ b/src/vulkan/runtime/vk_nir.c
+@@ -23,6 +23,7 @@
+  */
+ 
+ #include "vk_nir.h"
++#include "util/log.h"
+ 
+ #include "compiler/nir/nir_xfb_info.h"
+ #include "compiler/nir/nir.h"
+@@ -61,6 +62,7 @@
+               (unsigned long) spirv_offset, message);
+       break;
+    case NIR_SPIRV_DEBUG_LEVEL_ERROR:
++      mesa_loge("SPIR-V offset %lu: %s", (unsigned long) spirv_offset, message);   /* msh */
+       vk_loge(VK_LOG_OBJS(log_obj), "SPIR-V offset %lu: %s",
+               (unsigned long) spirv_offset, message);
+       break;
+@@ -285,6 +287,16 @@
+ {
+    assert(spirv_size_B >= 4 && spirv_size_B % 4 == 0);
+    assert(spirv_data[0] == SPIR_V_MAGIC_NUMBER);
++
++   const char *msh_dir = getenv("MSH_SPV_DIR");   /* msh: keep every shader for a look */
++   if (msh_dir) {
++      uint64_t h = 1469598103934665603ull;
++      for (size_t i = 0; i < spirv_size_B / 4; i++) h = (h ^ spirv_data[i]) * 1099511628211ull;
++      char name[256];
++      snprintf(name, sizeof name, "%s/%016llx.%d.spv", msh_dir, (unsigned long long)h, (int)stage);
++      FILE *f = fopen(name, "wx");
++      if (f) { fwrite(spirv_data, 1, spirv_size_B, f); fclose(f); }
++   }
+ 
+    const struct spirv_capabilities spirv_caps =
+       vk_physical_device_get_spirv_capabilities(device->physical);

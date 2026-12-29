@@ -1,0 +1,14 @@
+#!/usr/bin/python3
+# a minimal GNU "ar": writes an archive without an index (lld makes its own from the members); Apple's ar writes a form lld does not read
+import sys,os
+if '--version' in sys.argv: print('GNU ar (msh) 1'); sys.exit(0)
+a=sys.argv[1:]; out=[]
+for x in a:
+    if x[0]=='@': out+=open(x[1:]).read().split()
+    else: out.append(x)
+a=out; o=a[1]; m=a[2:]; names=b''; body=[]
+def hdr(n,s): return (n.ljust(16)+'0'.ljust(12)+'0'.ljust(6)+'0'.ljust(6)+'100644'.ljust(8)+str(s).ljust(10)+'`\n').encode()
+for f in m:
+    d=open(f,'rb').read(); n='/%d'%len(names); names+=os.path.basename(f).encode()+b'/\n'; body.append(hdr(n,len(d))+d+(b'\n' if len(d)&1 else b''))
+if len(names)&1: names+=b'\n'
+open(o,'wb').write(b'!<arch>\n'+hdr('//',len(names))+names+b''.join(body))
