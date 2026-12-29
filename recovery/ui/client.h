@@ -29,8 +29,10 @@ void wifiForget(const std::string& ssid);
 class Setup {
 public:
     ~Setup() { stop(); }
-    // `dir` is /data/hosnext, `target` the language's key (windows.h), or "mobile".
-    void start(const std::string& dir, const std::string& bin, const std::string& target);
+    // `install KIND`, from `file` if it is not "", instead of downloading.
+    void install(const std::string& bin, const std::string& kind, const std::string& file);
+    // `reset KIND` or `erase KIND`.
+    void command(const std::string& bin, const std::string& command, const std::string& kind);
     void stop();  // the download goes on from here next time
     void poll();
 

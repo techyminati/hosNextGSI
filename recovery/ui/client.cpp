@@ -18,7 +18,6 @@
 #include <vector>
 
 #include <android-base/file.h>
-#include <android-base/properties.h>
 #include <android-base/strings.h>
 
 #include "../wifi/protocol.h"
@@ -102,15 +101,14 @@ void wifiForget(const std::string& ssid) {
     ask("FORGET\t" + toHex(ssid));
 }
 
-void Setup::start(const std::string& dir, const std::string& bin, const std::string& target) {
-    // Testing only, on a debuggable build: the image from a server nearby instead of
-    // Microsoft's.
-    const std::string url = android::base::GetBoolProperty("ro.debuggable", false)
-                                    ? android::base::GetProperty("persist.hosnext.image_url", "")
-                                    : "";
-    std::vector<std::string> args = {"-dir", dir, "-bin", bin, "-target", target};
-    if (!url.empty()) args.insert(args.end(), {"-url", url});
+void Setup::install(const std::string& bin, const std::string& kind, const std::string& file) {
+    std::vector<std::string> args = {"install", kind};
+    if (!file.empty()) args.insert(args.end(), {"--file", file});
     run(bin + "/hosnext-setup", args);
+}
+
+void Setup::command(const std::string& bin, const std::string& command, const std::string& kind) {
+    run(bin + "/hosnext-setup", {command, kind});
 }
 
 void Setup::run(const std::string& program, const std::vector<std::string>& arguments) {

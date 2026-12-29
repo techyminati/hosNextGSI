@@ -2,8 +2,8 @@
 // hosnext-recovery: HosNextGSI's first-run setup and its recovery menu, drawn with LVGL on a
 // SurfaceFlinger layer of its own, with no Android framework.
 //
-// It runs at every boot, before Windows (init.hosnext.rc starts Windows once it ends). With
-// Windows installed, the phone passing the checks and Volume Down not pressed, it ends after a moment.
+// It runs at every boot, before HarmonyOS (init.hosnext.rc starts it once this ends). With
+// HarmonyOS installed, the phone passing the checks and Volume Down not pressed, it ends after a moment.
 //
 //   hosnext-recovery [--dir DIR] [--show] [--bin DIR] [--fonts DIR]
 //     --dir   instead of /data/hosnext, for testing
@@ -12,6 +12,7 @@
 
 #define LOG_TAG "hosnext-recovery"
 
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <signal.h>
 #include <string.h>
@@ -33,14 +34,13 @@
 #include "adb.h"
 #include "checks.h"
 #include "client.h"
+#include "../setup/systems.h"
 #include "host.h"
 #include "ui.h"
-#include "windows.h"
 
 using android::base::GetProperty;
 using android::base::SetProperty;
 using hosnext::Network;
-using hosnext::Language;
 using hosnext::System;
 using hosnext::WifiStatus;
 
@@ -57,66 +57,60 @@ bool gQuit = false;
 bool gFirstRun = false;  // the guide, not the menu
 std::function<void()> gRefresh;  // what keeps the current screen up to date
 
-// The language the screens are about: the installed one (persist.hosnext.language), or the one
-// being installed. With --dir it is only kept here.
-const Language* gLanguage = &hosnext::kLanguages[0];
+// The one that starts, and that the screens are about: persist.hosnext.system. With --dir it is
+// only kept here.
+const System* gSystem = &hosnext::kSystems[0];
+// The one being installed; gSystem changes only once that is done.
+const System* gInstalls = &hosnext::kSystems[0];
+// The update package to install from, instead of downloading it; or "".
+std::string gFile;
 
-// The one that starts, and that the screens are about: persist.hosnext.system, as gLanguage.
-System gSystem = System::kDesktop;
+std::string container(const System& s) {
+    return gDir + "/" + s.kind;
+}
 
-bool installed(System s) {
-    const char* what = s == System::kMobile ? "/mobile/.w10m-image"
-                                            : "/rootfs/Windows/System32/ntdll.dll";
-    return access((gDir + what).c_str(), F_OK) == 0;
+bool installed(const System& s) {
+    return access((container(s) + "/installed").c_str(), F_OK) == 0;
 }
 
 bool installed() {
-    return installed(gSystem);
+    return installed(*gSystem);
 }
 
-std::string windowsText(System s) {
-    if (s == System::kMobile) return hosnext::kMobileName;
-    return std::string(hosnext::kWindowsName) + ", " + gLanguage->name;
-}
-
-std::string windowsText() {
-    return windowsText(gSystem);
+const System& other(const System& s) {
+    return hosnext::kSystems[&s == &hosnext::kSystems[0] ? 1 : 0];
 }
 
 // From now on this one starts.
-void choose(System s) {
-    gSystem = s;
-    if (gDir == "/data/hosnext") {
-        SetProperty("persist.hosnext.system", s == System::kMobile ? "mobile" : "windows11");
-    }
+void choose(const System& s) {
+    gSystem = &s;
+    if (gDir == "/data/hosnext") SetProperty("persist.hosnext.system", s.kind);
 }
 
 // If the chosen one is not there (any more) and the other is, that one starts.
 void settle() {
-    const System other = gSystem == System::kMobile ? System::kDesktop : System::kMobile;
-    if (!installed() && installed(other)) choose(other);
+    if (!installed() && installed(other(*gSystem))) choose(other(*gSystem));
 }
 
-std::vector<hosnext::Check> checks() {
-    return hosnext::phoneChecks(gDir);
+std::vector<hosnext::Check> checks(const System& s = *gSystem) {
+    return hosnext::phoneChecks(gDir, s);
 }
 
 void wifiScreen();
 void checkScreen();
 void menuScreen();
 void welcomeScreen();
-void licenseScreen();
 void installScreen();
 void developerScreen();
-void graphicsScreen();
+void displayScreen();
+void logsScreen();
 void powerSheet();
-void languageScreen();
 void systemScreen();
-void mobileScreen();
-bool windowsInTheWay();
+bool inTheWay();
+void run(const std::string& title, const char* command, const System& s);
 std::string gigabytes(long long n);
 
-// Where Developer Options and Graphics Driver lead back to.
+// Where Developer Options and About lead back to.
 std::function<void()> gUp;
 
 void home() {
@@ -129,9 +123,6 @@ void show(std::function<void()> refresh) {
     // The argument, not gRefresh: a refresh may show another screen.
     if (refresh) refresh();
 }
-
-// What is being installed: gSystem changes only once that is done.
-System gInstalls = System::kDesktop;
 
 // ---- Wi-Fi ----
 
@@ -146,10 +137,10 @@ std::string wifiText(const WifiStatus& s) {
 }
 
 void passwordScreen(const Network& n) {
-    auto p = ui::page("password", "wi-fi", [] { wifiScreen(); });
+    auto p = ui::page("Password", "Wi-Fi", [] { wifiScreen(); });
     ui::paragraph(p.body, "Enter the password for “" + n.ssid + "”.");
     lv_obj_t* c = ui::card(p.body);
-    lv_obj_set_style_pad_right(c, ui::pt(14), 0);
+    lv_obj_set_style_pad_hor(c, ui::pt(16), 0);
     lv_obj_set_style_border_width(c, ui::pt(2), 0);
     lv_obj_set_style_border_color(c, lv_color_hex(ui::kAccent), 0);
     lv_obj_t* text = lv_textarea_create(c);
@@ -164,7 +155,7 @@ void passwordScreen(const Network& n) {
     lv_obj_set_style_pad_ver(text, ui::pt(13), 0);
     lv_obj_add_state(text, LV_STATE_FOCUSED);
 
-    lv_obj_t* toggle = ui::label(p.body, "Show Password", ui::fonts().body, ui::kLink);
+    lv_obj_t* toggle = ui::label(p.body, "Show Password", ui::fonts().body, ui::kAccent);
     lv_obj_set_ext_click_area(toggle, ui::pt(10));
     ui::onClick(toggle, [text, toggle] {
         const bool hide = !lv_textarea_get_password_mode(text);
@@ -200,13 +191,13 @@ void passwordScreen(const Network& n) {
     lv_obj_set_style_pad_gap(k, ui::pt(5), 0);
     // lv_font_montserrat_48 first, for the symbols; it has the letters too.
     lv_obj_set_style_text_font(k, ui::fonts().key, LV_PART_ITEMS);
-    lv_obj_set_style_radius(k, 0, LV_PART_ITEMS);
+    lv_obj_set_style_radius(k, ui::pt(8), LV_PART_ITEMS);
     lv_obj_set_style_bg_color(k, lv_color_hex(ui::kKey), LV_PART_ITEMS);
-    lv_obj_set_style_text_color(k, lv_color_white(), LV_PART_ITEMS);
+    lv_obj_set_style_text_color(k, lv_color_hex(ui::kText), LV_PART_ITEMS);
     lv_obj_set_style_shadow_width(k, 0, LV_PART_ITEMS);
     lv_obj_set_style_border_width(k, 0, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(k, lv_color_hex(ui::kAccent), LV_PART_ITEMS | LV_STATE_CHECKED);
-    lv_obj_set_style_text_color(k, lv_color_white(), LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_bg_color(k, lv_color_hex(ui::kAccent), LV_PART_ITEMS | static_cast<int>(LV_STATE_CHECKED));
+    lv_obj_set_style_text_color(k, lv_color_white(), LV_PART_ITEMS | static_cast<int>(LV_STATE_CHECKED));
     lv_obj_add_event_cb(k, [](lv_event_t*) { auto f = join; f(); }, LV_EVENT_READY, nullptr);
     lv_obj_add_event_cb(k, [](lv_event_t*) { lv_async_call([](void*) { wifiScreen(); }, nullptr); },
                         LV_EVENT_CANCEL, nullptr);
@@ -230,17 +221,16 @@ void tapNetwork(const Network& n) {
 }
 
 void wifiScreen() {
-    auto p = ui::page("wi-fi", gFirstRun ? "back" : "recovery", [] {
-        if (gFirstRun) systemScreen();
+    auto p = ui::page("Wi-Fi", gFirstRun ? "Back" : "Recovery", [] {
+        if (gFirstRun) welcomeScreen();
         else menuScreen();
     });
     lv_obj_t* status = ui::paragraph(p.body, "");
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* next = nullptr;
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
-        // Windows 10 Mobile can do without, but has no way of its own to join a network here.
-        if (gInstalls == System::kMobile) mobileScreen();
-        else if (hosnext::wifiStatus().state == "online") languageScreen();
+        // Without a network it goes on too: a package may have been copied here already.
+        systemScreen();
     });
 
     auto shown = std::make_shared<std::string>("?");
@@ -255,8 +245,8 @@ void wifiScreen() {
                                                                                : ui::kSecondary),
                 0);
         if (next) {
-            const bool ready = s.state == "online" || gInstalls == System::kMobile;
-            lv_obj_set_style_opa(next, ready ? LV_OPA_COVER : LV_OPA_30, 0);
+            lv_label_set_text(lv_obj_get_child(next, 0),
+                              s.state == "online" ? "Continue" : "Continue Without Wi-Fi");
         }
         const auto list = hosnext::wifiList();
         std::string key = s.state + s.ssid;
@@ -274,7 +264,7 @@ void wifiScreen() {
                 detail = "Joining...";
             else if (n.saved) detail = "Saved";
             lv_obj_t* r = ui::row(holder, n.ssid, right, [n] { tapNetwork(n); },
-                                  current && s.state == "online" ? ui::kLink : ui::kText, detail);
+                                  current && s.state == "online" ? ui::kAccent : ui::kText, detail);
             // The weaker, the dimmer.
             lv_obj_set_style_text_opa(lv_obj_get_child(r, 0),
                                       n.dbm > -60 ? LV_OPA_COVER : n.dbm > -72 ? LV_OPA_70 : LV_OPA_40,
@@ -284,7 +274,7 @@ void wifiScreen() {
     });
 }
 
-// ---- Windows ----
+// ---- HarmonyOS ----
 
 std::string rounded(long long n) {
     char s[32];
@@ -293,175 +283,114 @@ std::string rounded(long long n) {
 }
 
 void startSetup() {
-    gSetup.start(gDir, gBin, gInstalls == System::kMobile ? "mobile" : gLanguage->key);
+    gSetup.install(gBin, gInstalls->kind, gFile);
 }
 
-void licenseScreen() {
-    auto p = ui::page("license terms", "back", [] { languageScreen(); });
+// The update packages the user has put into the download folder.
+std::vector<std::string> packages() {
+    std::vector<std::string> found;
+    std::error_code e;
+    for (std::filesystem::directory_iterator i(gDir + "/download", e), end; !e && i != end;
+         i.increment(e)) {
+        if (i->path().extension() == ".zip") found.push_back(i->path().string());
+    }
+    std::sort(found.begin(), found.end());
+    return found;
+}
+
+void install(const std::string& file) {
+    if (inTheWay()) return;
+    const System& s = *gInstalls;
+    const long long have = hosnext::availableFor(gDir);
+    // What an unfinished install left is freed before it starts over: hosnext-setup decides.
+    if (!installed(s) && have < static_cast<long long>(s.room) &&
+        access((container(s) + "/root").c_str(), F_OK) != 0) {
+        ui::confirm("Not Enough Storage",
+                    std::string(s.name) + " needs " + rounded(s.room) + " while it is installed, "
+                    "and " + rounded(have / 100000000 * 100000000) + " is free.",
+                    "OK", [] {});
+        return;
+    }
+    gFile = file;
+    startSetup();
+    installScreen();
+}
+
+void termsScreen() {
+    const System& s = *gInstalls;
+    auto p = ui::page("Before You Install", "Back", [] { systemScreen(); });
     ui::paragraph(p.body,
-                  "Windows is downloaded from Microsoft's server and installed on this device. "
-                  "It is Microsoft's software, under the Microsoft Software License Terms "
-                  "(microsoft.com/useterms). You need your own Windows 11 license.",
+                  "The firmware is HUAWEI's software. You download it yourself, from HUAWEI's "
+                  "server, and it is installed on this device.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  windowsText() + " (build " + hosnext::kWindowsBuild +
-                  ").\n\nHosNextGSI contains no Microsoft software and is not affiliated with "
-                  "Microsoft or Google.");
-    ui::paragraph(p.body,
-                  "About " + rounded(gLanguage->download) + " is downloaded, and " +
-                  rounded(hosnext::kNeeded) +
-                  " of free storage is needed. Keep the device connected to power.",
-                  ui::fonts().footnote);
-    ui::button(p.footer, "Accept and Install", [] {
-        if (windowsInTheWay()) return;
-        gInstalls = System::kDesktop;
-        startSetup();
-        installScreen();
-    });
+                  "HosNextGSI contains no HUAWEI software and is not affiliated with, endorsed or "
+                  "supported by HUAWEI. Whether you may use this firmware here is yours to check.");
+    lv_obj_t* c = ui::card(p.body);
+    ui::row(c, s.name, "", nullptr, ui::kText,
+            std::string(s.version) + ", " + s.machine + " firmware");
+    ui::row(c, "Download", rounded(s.size / 100000000 * 100000000));
+    ui::row(c, "Free storage needed", rounded(s.room));
+    const auto files = packages();
+    if (!files.empty()) {
+        ui::paragraph(p.body, "Or use a package that is in the download folder:");
+        lv_obj_t* f = ui::card(p.body);
+        for (const auto& path : files) {
+            ui::row(f, std::filesystem::path(path).filename().string(), LV_SYMBOL_RIGHT,
+                    [path] { install(path); });
+        }
+    }
+    ui::paragraph(p.body, "Keep the device connected to power.", ui::fonts().footnote);
+    ui::button(p.footer, "Accept and Download", [] { install(""); });
     show(nullptr);
 }
 
-// ---- Windows 10 Mobile ----
-
-// It is not downloaded: Microsoft has no server for it. The user copies the file, over ADB, and
-// this waits for it.
-void mobileScreen() {
-    auto p = ui::page("windows 10 mobile", "back", [] {
-        if (gFirstRun) wifiScreen();
-        else systemScreen();
-    });
-    ui::paragraph(p.body,
-                  "Microsoft's last Windows for phones, with Start and its apps. It has had no security updates for years: do not use "
-                  "it for accounts or passwords that matter.",
-                  ui::fonts().body, ui::kText);
-    ui::paragraph(p.body,
-                  std::string("HosNextGSI does not contain or download it. You need its image, ") +
-                  hosnext::kMobileFile + ", and the right to use it: it is Microsoft's software. "
-                  "The WinDroid project describes how an image is made. Copy it from a computer:");
-    lv_obj_t* c = ui::card(p.body);
-    ui::row(c, std::string("adb push ") + hosnext::kMobileFile, "", nullptr, ui::kText,
-            gDir + "/download/");
-    ui::row(c, "Version", "", nullptr, ui::kText, hosnext::kMobileBuild);
-    ui::row(c, "Developer Options", LV_SYMBOL_RIGHT, [] {
-        gUp = [] { mobileScreen(); };
-        developerScreen();
-    }, ui::kText, "USB debugging has to be on");
-    lv_obj_t* state = ui::paragraph(p.body, "", ui::fonts().body, ui::kText);
-    auto ready = std::make_shared<bool>(false);
-    lv_obj_t* next = ui::button(p.footer, installed(System::kMobile) ? "Update" : "Install", [ready] {
-        if (!*ready || windowsInTheWay()) return;
-        gInstalls = System::kMobile;
-        startSetup();
-        installScreen();
-    });
-    auto last = std::make_shared<long long>(-1);
-    show([state, next, ready, last] {
-        // As long as it grows, it is still being copied.
-        struct stat st;
-        const bool kept = access((gDir + "/" + hosnext::kMobileKept).c_str(), F_OK) == 0;
-        const bool there = stat((gDir + "/download/" + hosnext::kMobileFile).c_str(), &st) == 0;
-        const long long size = there ? static_cast<long long>(st.st_size) : -1;
-        const bool grows = there && size != *last;
-        *last = size;
-        *ready = there ? !grows && size > 0 : kept;
-        std::string text = "Waiting for the file...";
-        if (there) text = (grows ? "Copying... " : "The file is there, ") + gigabytes(size);
-        else if (kept) text = "The file is there.";
-        lv_label_set_text(state, text.c_str());
-        lv_obj_set_style_opa(next, *ready ? LV_OPA_COVER : LV_OPA_30, 0);
-    });
-}
-
-// ---- which Windows ----
-
-void tapSystem(System s) {
-    const auto install = [s] {
-        gInstalls = s;
-        if (gFirstRun) wifiScreen();
-        else if (s == System::kMobile) mobileScreen();
-        else languageScreen();
+void tapSystem(const System& s) {
+    const auto begin = [&s] {
+        gInstalls = &s;
+        termsScreen();
     };
     if (!installed(s)) {
-        install();
+        begin();
         return;
     }
     std::vector<ui::Choice> choices;
-    if (s != gSystem) {
-        choices.push_back({"Use This One", [s] {
-            if (windowsInTheWay()) return;
+    if (&s != gSystem) {
+        choices.push_back({"Use This One", [&s] {
+            if (inTheWay()) return;
             choose(s);
             menuScreen();
         }});
     }
-    choices.push_back({s == System::kMobile ? "Update or Repair" : "Reinstall", install});
-    ui::sheet(s == System::kMobile ? hosnext::kMobileName : hosnext::kWindowsName, choices);
+    choices.push_back({"Reinstall or Update", begin});
+    choices.push_back({"Remove", [&s] {
+        if (inTheWay()) return;
+        ui::confirm(std::string("Remove ") + s.name + "?",
+                    "The system and everything in it (apps, files, accounts, settings) is "
+                    "removed. This cannot be undone.",
+                    "Remove", [&s] { run("Removing", "erase", s); }, true);
+    }});
+    ui::sheet(s.name, choices);
 }
 
 void systemScreen() {
-    auto p = ui::page("windows", gFirstRun ? "back" : "recovery", [] { home(); });
-    ui::paragraph(p.body, gFirstRun ? "Which one do you want? The other can be added later."
-                                    : "Both can be installed. The chosen one starts with the phone.");
-    lv_obj_t* c = ui::card(p.body);
-    for (const System s : {System::kDesktop, System::kMobile}) {
-        const bool there = installed(s), chosen = there && s == gSystem;
-        const std::string what = s == System::kMobile
-                ? "From a file you bring, " + rounded(hosnext::kMobileNeeded)
-                : "Downloaded from Microsoft, " + rounded(hosnext::kNeeded);
-        ui::row(c, s == System::kMobile ? hosnext::kMobileName : hosnext::kWindowsName,
-                chosen ? LV_SYMBOL_OK : LV_SYMBOL_RIGHT, [s] { tapSystem(s); },
-                chosen ? ui::kLink : ui::kText,
-                chosen ? "Installed, starts with the phone" : there ? "Installed" : what);
-    }
-    ui::paragraph(p.body,
-                  "Windows 11 Pro is the desktop, for Windows' programs. Windows 10 Mobile is made "
-                  "for a phone's screen and for fingers. Each keeps its own files.",
-                  ui::fonts().footnote);
-    show(nullptr);
-}
-
-// ---- the languages ----
-
-void chooseLanguage(const Language& l) {
-    const long long have = hosnext::availableFor(gDir);
-    // An unfinished install's files, and a replaced root's, are freed before it starts over:
-    // hosnext-setup decides.
-    if (!installed(System::kDesktop) && have < hosnext::kNeeded &&
-        access((gDir + "/rootfs.new").c_str(), F_OK) != 0 &&
-        access((gDir + "/rootfs.old").c_str(), F_OK) != 0) {
-        ui::confirm("Not Enough Storage",
-                    "Windows needs " + rounded(hosnext::kNeeded) + ", and " +
-                    rounded(have / 100000000 * 100000000) + " is free.",
-                    "OK", [] {});
-        return;
-    }
-    if (installed(System::kDesktop)) {
-        if (windowsInTheWay()) return;
-        ui::confirm(std::string("Install Windows in ") + l.name + "?",
-                    "This replaces the installed Windows. Its programs and settings are erased. What "
-                    "is in Desktop, Documents, Downloads, Pictures, Music and Videos is kept.",
-                    "Erase and Install", [&l] {
-                        gLanguage = &l;
-                        licenseScreen();
-                    }, true);
-        return;
-    }
-    gLanguage = &l;
-    licenseScreen();
-}
-
-void languageScreen() {
-    auto p = ui::page("language", gFirstRun ? "back" : "recovery", [] {
-        if (gFirstRun) wifiScreen();
-        else systemScreen();
-    });
-    ui::paragraph(p.body,
-                  "Windows has the language of what is downloaded. To change it later, install "
-                  "Windows again.",
-                  ui::fonts().footnote);
-    lv_obj_t* c = ui::card(p.body);
-    for (const auto& l : hosnext::kLanguages) {
-        ui::row(c, l.name, LV_SYMBOL_RIGHT, [&l] { chooseLanguage(l); }, ui::kText,
-                rounded(l.download / 10000000 * 10000000));
+    auto p = ui::page(gFirstRun ? "Choose a System" : "HarmonyOS", gFirstRun ? "Back" : "Recovery",
+                      [] {
+                          if (gFirstRun) wifiScreen();
+                          else menuScreen();
+                      });
+    ui::paragraph(p.body, gFirstRun ? "Which HarmonyOS do you want? The other can be added later."
+                                    : "Both can be installed. The chosen one starts with the device.");
+    for (const System& s : hosnext::kSystems) {
+        const bool there = installed(s), chosen = there && &s == gSystem;
+        lv_obj_t* c = ui::card(p.body);
+        ui::row(c, s.name, chosen ? LV_SYMBOL_OK : LV_SYMBOL_RIGHT, [&s] { tapSystem(s); },
+                chosen ? ui::kAccent : ui::kText,
+                chosen ? "Installed, starts with the device"
+                       : there ? "Installed" : std::string("From the ") + s.machine + " firmware");
+        ui::row(c, std::string("Download ") + rounded(s.size / 100000000 * 100000000), "",
+                nullptr, ui::kSecondary, rounded(s.room) + " free to install, then " +
+                                                 rounded(s.kept));
     }
     show(nullptr);
 }
@@ -473,68 +402,59 @@ std::string gigabytes(long long n) {
 }
 
 void doneScreen() {
-    auto p = ui::page("all set");
-    ui::paragraph(p.body, "Windows is installed. Its first start takes a few minutes.",
+    auto p = ui::page("All Set");
+    ui::paragraph(p.body,
+                  std::string(gSystem->name) + " is installed. Its first start takes a few minutes.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
                   "To come back to HosNextGSI Recovery, press Volume Down while the device is "
                   "starting.");
-    ui::button(p.footer, "Start Windows", [] { gQuit = true; });
+    ui::button(p.footer, "Start HarmonyOS", [] { gQuit = true; });
     show(nullptr);
 }
 
 void installScreen() {
-    auto p = ui::page("installing");
-    const bool phone = gInstalls == System::kMobile;
-    lv_obj_t* percent = ui::label(p.body, "0%", ui::fonts().huge, ui::kText);
-    lv_obj_t* what = ui::paragraph(p.body, phone ? "Checking..." : "Connecting...", ui::fonts().title, ui::kText);
-    lv_obj_t* bar = lv_bar_create(p.body);
-    lv_obj_set_size(bar, LV_PCT(100), ui::pt(6));
+    auto p = ui::page("Installing");
+    lv_obj_t* c = ui::card(p.body);
+    lv_obj_set_style_pad_all(c, ui::pt(20), 0);
+    lv_obj_set_style_pad_row(c, ui::pt(12), 0);
+    lv_obj_t* percent = ui::label(c, "0%", ui::fonts().huge, ui::kText);
+    lv_obj_t* what = ui::paragraph(c, "Starting...", ui::fonts().title, ui::kText);
+    lv_obj_t* bar = lv_bar_create(c);
+    lv_obj_set_size(bar, LV_PCT(100), ui::pt(8));
     lv_bar_set_range(bar, 0, 1000);
     lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kSeparator), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(bar, 0, LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(bar, lv_color_hex(ui::kAccent), LV_PART_INDICATOR);
-    lv_obj_t* detail = ui::paragraph(p.body, "");
+    lv_obj_t* detail = ui::paragraph(c, "");
     lv_obj_t* problem = ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed);
     ui::paragraph(p.body,
-                  std::string("Keep the device connected to power. ") +
-                  (phone ? "What was interrupted goes on from where it stopped."
-                         : "An interrupted download goes on from where it stopped."),
+                  "Keep the device connected to power. An interrupted download goes on from where "
+                  "it stopped.",
                   ui::fonts().footnote);
     lv_obj_t* action = ui::button(p.footer, "Pause", [] {
         if (gSetup.finishing()) return;
-        if (gSetup.running()) {
-            gSetup.stop();
-        } else {
-            startSetup();
-        }
+        if (gSetup.running()) gSetup.stop();
+        else startSetup();
     });
     lv_obj_t* wifi = ui::button(p.footer, "Wi-Fi", [] {
         if (gSetup.finishing()) return;
         gSetup.stop();
         wifiScreen();
     }, false);
-    if (phone) lv_obj_add_flag(wifi, LV_OBJ_FLAG_HIDDEN);
 
-    show([percent, what, bar, detail, problem, action, wifi, phone] {
+    show([percent, what, bar, detail, problem, action, wifi] {
         gSetup.poll();
         if (gSetup.done) {
-            if (gDir == "/data/hosnext") {
-                if (!phone) SetProperty("persist.hosnext.language", gLanguage->key);
-            }
-            choose(gInstalls);
+            choose(*gInstalls);
+            gFirstRun = false;
             doneScreen();
             return;
         }
         std::string title, info;
         int value = lv_bar_get_value(bar);
-        if (!gSetup.installing && phone) {
-            title = "Checking...";
-        } else if (!gSetup.installing) {
-            title = gSetup.step == "verify" ? "Verifying..."
-                                            : "Downloading Windows...";
+        if (!gSetup.installing) {
+            title = gSetup.step == "verify" ? "Verifying..." : "Downloading...";
             if (gSetup.total > 0) {
                 value = static_cast<int>(gSetup.have * 1000 / gSetup.total);
                 info = gigabytes(gSetup.have) + " of " + gigabytes(gSetup.total);
@@ -547,19 +467,12 @@ void installScreen() {
                 }
             }
         } else {
-            title = "Installing Windows...";
-            // Each step's share of the whole, roughly by how long it takes.
-            const struct { const char* name; int from, to; } kSteps[] = {
-                    {"unpack", 0, phone ? 1000 : 850}, {"programs", 850, 990}, {"finish", 1000, 1000}};
-            for (const auto& s : kSteps) {
-                if (gSetup.step != s.name) continue;
-                const double part =
-                        gSetup.stepTotal > 0
-                                ? std::min(1.0, double(gSetup.stepDone) / gSetup.stepTotal)
-                                : 0;
-                value = s.from + static_cast<int>(part * (s.to - s.from));
-                info = std::string("Step: ") + s.name;
-            }
+            title = std::string("Installing ") + gInstalls->name + "...";
+            value = gSetup.stepTotal > 0
+                            ? static_cast<int>(std::min(1.0, double(gSetup.stepDone) /
+                                                                     gSetup.stepTotal) * 1000)
+                            : 0;
+            info = "Step: " + gSetup.step;
         }
         std::string trouble;
         if (!gSetup.running()) {
@@ -585,42 +498,37 @@ void installScreen() {
 
 // ---- the guide's start, and the menu ----
 
-// What has to be in reach before anything is set up, or passes the checks.
 // Who made it, and under which terms: the GPL asks for no less.
 void aboutScreen() {
-    auto p = ui::page("about", "back", [] { gUp(); });
+    auto p = ui::page("About", "Back", [] { gUp(); });
     ui::paragraph(p.body, "HosNextGSI", ui::fonts().title, ui::kText);
     ui::paragraph(p.body,
                   "Free and open source software by Aryan Sinha (techyminati), under the GNU "
-                  "General Public License, version 3 or later. You may use, study, share and change it; what you "
-                  "share stays under the same license, with its source.",
+                  "General Public License, version 3 or later; the parts from Droidmony under the "
+                  "GNU Affero General Public License, version 3.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body, "It comes with ABSOLUTELY NO WARRANTY, to the extent the law permits.");
-    lv_obj_t* c = ui::card(p.body);
-    ui::row(c, "Aryan Sinha", "", nullptr, ui::kText, "techyminati, author of HosNextGSI");
-    ui::row(c, "github.com/techyminati/winGSI", "", nullptr, ui::kText, "Source code");
-    ui::row(c, "GPL-3.0-or-later", "", nullptr, ui::kText, "License");
-    ui::paragraph(p.body, "built on", ui::fonts().title, ui::kText);
     lv_obj_t* b = ui::card(p.body);
-    ui::row(b, "PocketNT", "", nullptr, ui::kText, "github.com/everettjf/PocketNT, GPL-3.0");
-    ui::row(b, "WinDroid by WindySha", "", nullptr, ui::kText, "github.com/WindySha/WinDroid, GPL-3.0");
-    ui::row(b, "iGSI by Erfan Abdi", "", nullptr, ui::kText, "github.com/erfanoabdi/iGSI, GPL-3.0-or-later");
-    ui::row(b, "iDroid", "", nullptr, ui::kText, "github.com/tiann/idroid, GPL-3.0");
-    ui::row(b, "LineageOS and Android", "", nullptr, ui::kText, "lineageos.org, mostly Apache-2.0");
+    ui::row(b, "Droidmony by NarYuki", "", nullptr, ui::kText,
+            "github.com/NarYuki/Droidmony, AGPL-3.0");
+    ui::row(b, "iGSI by Erfan Abdi", "", nullptr, ui::kText,
+            "github.com/erfanoabdi/iGSI, GPL-3.0-or-later");
+    ui::row(b, "iDroid by tiann", "", nullptr, ui::kText, "github.com/tiann/idroid, GPL-3.0");
+    ui::row(b, "LineageOS", "", nullptr, ui::kText, "lineageos.org, mostly Apache-2.0");
     ui::row(b, "LVGL", "", nullptr, ui::kText, "lvgl.io, MIT");
-    ui::row(b, "Selawik", "", nullptr, ui::kText, "Microsoft's open font, OFL-1.1");
+    ui::row(b, "Inter", "", nullptr, ui::kText, "rsms.me/inter, OFL-1.1");
     ui::paragraph(p.body,
-                  "HosNextGSI is not made, endorsed or supported by Microsoft, Google or the projects "
-                  "it builds on. Windows is a trademark of Microsoft, and is not part of HosNextGSI.",
+                  "HosNextGSI is not made, endorsed or supported by HUAWEI, Google or the projects "
+                  "it builds on. HarmonyOS is a trademark of HUAWEI, and is not part of HosNextGSI.",
                   ui::fonts().footnote);
     show(nullptr);
 }
 
 void deviceRows(lv_obj_t* parent, std::function<void()> up) {
     lv_obj_t* c = ui::card(parent);
-    ui::row(c, "Graphics Driver", LV_SYMBOL_RIGHT, [up] {
+    ui::row(c, "Display", LV_SYMBOL_RIGHT, [up] {
         gUp = up;
-        graphicsScreen();
+        displayScreen();
     });
     ui::row(c, "Developer Options", LV_SYMBOL_RIGHT, [up] {
         gUp = up;
@@ -634,14 +542,14 @@ void deviceRows(lv_obj_t* parent, std::function<void()> up) {
 }
 
 void welcomeScreen() {
-    auto p = ui::page("welcome");
-    ui::paragraph(p.body, "Windows 11 or Windows 10 Mobile on this device, on Android's kernel.", ui::fonts().body, ui::kText);
+    auto p = ui::page("Welcome");
+    ui::paragraph(p.body, "HarmonyOS on this device, on Android's kernel.", ui::fonts().body,
+                  ui::kText);
     ui::paragraph(p.body,
-                  "Choose one, and it is installed: Windows 11 is downloaded from Microsoft, "
-                  "Windows 10 Mobile comes from a file you bring.");
+                  "Join a network, choose a phone or a desktop HarmonyOS, and it is downloaded "
+                  "from HUAWEI and installed.");
     deviceRows(p.body, [] { welcomeScreen(); });
-    ui::paragraph(p.body, "Free and open source, by techyminati. GPL-3.0-or-later.",
-                  ui::fonts().footnote);
+    ui::paragraph(p.body, "Free and open source, by techyminati.", ui::fonts().footnote);
     ui::button(p.footer, "Get Started", [] { checkScreen(); });
     show(nullptr);
 }
@@ -660,7 +568,7 @@ bool blocked(const std::vector<hosnext::Check>& checks) {
 }
 
 void checkScreen() {
-    auto p = ui::page("this phone", gFirstRun ? "back" : "recovery", [] { home(); });
+    auto p = ui::page("This Device", gFirstRun ? "Back" : "Recovery", [] { home(); });
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* verdict = ui::paragraph(p.body, "", ui::fonts().footnote);
     lv_obj_t* missing = ui::paragraph(p.body, "", ui::fonts().footnote);
@@ -679,12 +587,12 @@ void checkScreen() {
     }
     const bool stop = blocked(found);
     lv_label_set_text(missing, details.c_str());
-    lv_label_set_text(verdict, stop     ? "This phone cannot run Windows."
+    lv_label_set_text(verdict, stop     ? "This device cannot run HarmonyOS."
                                : warned ? "It can run here, with the limits above."
-                                        : "This phone can run Windows.");
+                                        : "This device can run HarmonyOS.");
     if (gFirstRun) {
         lv_obj_t* next = ui::button(p.footer, "Continue", [] {
-            if (!blocked(checks())) systemScreen();
+            if (!blocked(checks())) wifiScreen();
         });
         if (stop) lv_obj_set_style_opa(next, LV_OPA_30, 0);
     }
@@ -693,12 +601,12 @@ void checkScreen() {
 
 // ---- upkeep ----
 
-// Under Windows's feet nothing is removed. Recovery runs before Windows; this is for --show by hand.
-bool windowsInTheWay() {
+// Under HarmonyOS' feet nothing is removed. Recovery runs before it; this is for --show by hand.
+bool inTheWay() {
     if (gDir != "/data/hosnext" || GetProperty("init.svc.hosnext-kernel", "") != "running") {
         return false;
     }
-    ui::confirm("Windows Is Running", "Restart and hold Volume Down, then try again.", "OK",
+    ui::confirm("HarmonyOS Is Running", "Restart and hold Volume Down, then try again.", "OK",
                 [] {});
     return true;
 }
@@ -716,41 +624,15 @@ long long bytesUnder(const std::string& path) {
     return total;
 }
 
-// Whether a part of gDir/name is a link: /data/hosnext is uid 2900's to write, and we
-// are root, so a link there must not lead a removal elsewhere.
-bool throughLink(const std::string& name) {
-    for (size_t at = 0; at != std::string::npos;) {
-        at = name.find('/', at + 1);
-        const std::string part = gDir + "/" + name.substr(0, at);
-        struct stat st;
-        if (lstat(part.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
-            ALOGW("%s is a link: left alone", part.c_str());
-            return true;
-        }
-    }
-    return false;
-}
-
-// Empties gDir/name; the directory stays, with its owner. Links are removed, not followed.
-// Windows 10 Mobile's go themselves: its unpacker makes new ones, and refuses to install over half
-// of one. So it is renamed first, which a power cut cannot do by halves; the setup removes the rest.
+// Empties gDir/name; the directory stays, with its owner. Links are removed, not followed, and
+// none is gone through: /data/hosnext is uid 2900's to write, and we are root.
 void empty(const std::string& name) {
-    if (throughLink(name)) return;
-    std::error_code e;
-    if (name.rfind("mobile", 0) == 0) {
-        std::string path = gDir + "/" + name;
-        if (name == "mobile") {
-            const std::string erased = path + ".erased";
-            std::filesystem::remove_all(erased, e);
-            if (rename(path.c_str(), erased.c_str()) == 0) path = erased;
-        }
-        std::filesystem::remove_all(path, e);
-        if (e) ALOGW("%s: %s", name.c_str(), e.message().c_str());
-        return;
-    }
+    const std::string dir = gDir + "/" + name;
+    struct stat st;
+    if (lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return;
     std::vector<std::filesystem::path> entries;
-    for (std::filesystem::directory_iterator i(gDir + "/" + name, e), end; !e && i != end;
-         i.increment(e)) {
+    std::error_code e;
+    for (std::filesystem::directory_iterator i(dir, e), end; !e && i != end; i.increment(e)) {
         entries.push_back(i->path());
     }
     for (const auto& path : entries) {
@@ -759,104 +641,89 @@ void empty(const std::string& name) {
     }
 }
 
-// Removal of many gigabytes takes a while: in a thread, with the screen saying so.
-void working(const std::string& title, std::vector<std::string> names) {
-    static std::atomic<bool> done;
-    done = false;
+// `hosnext-setup reset|erase KIND`, with the screen saying so: many gigabytes take a while.
+void run(const std::string& title, const char* command, const System& s) {
+    gSetup.command(gBin, command, s.kind);
     auto p = ui::page(title);
     ui::paragraph(p.body, "This can take a few minutes. Keep the device on.");
-    std::thread([names] {
-        // First, what says Windows is installed: one cut short must not look like a working one.
-        for (const auto& name : names) {
-            if (name == "rootfs" && !throughLink(name + "/Windows/System32")) {
-                unlink((gDir + "/rootfs/Windows/System32/ntdll.dll").c_str());
-            }
+    lv_obj_t* problem = ui::paragraph(p.body, "", ui::fonts().body, ui::kRed);
+    lv_obj_t* back = ui::button(p.footer, "Back", [] { home(); });
+    lv_obj_add_flag(back, LV_OBJ_FLAG_HIDDEN);
+    show([problem, back] {
+        gSetup.poll();
+        if (gSetup.done) {
+            settle();
+            gFirstRun = !installed();
+            home();
+        } else if (!gSetup.running()) {
+            lv_label_set_text(problem, gSetup.error.c_str());
+            lv_obj_remove_flag(back, LV_OBJ_FLAG_HIDDEN);
         }
-        for (const auto& name : names) empty(name);
-        sync();
-        done = true;
-    }).detach();
-    show([] {
-        if (!done) return;
-        settle();
-        gFirstRun = !installed();
-        home();
     });
 }
 
 void storageScreen() {
-    auto p = ui::page("storage", "recovery", [] { menuScreen(); });
-    // Adding up Windows's files takes a while: in a thread, filled in as it comes.
+    auto p = ui::page("Storage", "Recovery", [] { menuScreen(); });
+    // Adding up a system's files takes a while: in a thread, filled in as it comes.
     struct Sizes {
-        std::atomic<long long> downloads{-1}, caches{-1}, windows{-1}, mobile{-1};
+        std::atomic<long long> downloads{-1}, logs{-1}, system[2] = {-1, -1};
     };
     auto sizes = std::make_shared<Sizes>();
     std::thread([sizes, data = gDir] {
-        sizes->downloads = bytesUnder(data + "/download") + bytesUnder(data + "/rootfs.new") +
-                           bytesUnder(data + "/rootfs.old") +
-                           (installed(System::kMobile) ? 0 : bytesUnder(data + "/mobile.part"));
-        sizes->caches = bytesUnder(data + "/tmp");
-        sizes->windows = bytesUnder(data + "/rootfs");
-        struct stat kept;
-        const bool pack = lstat((data + "/" + hosnext::kMobileKept).c_str(), &kept) == 0;
-        sizes->mobile = bytesUnder(data + "/mobile") + (pack ? kept.st_blocks * 512LL : 0);
+        sizes->downloads = bytesUnder(data + "/download");
+        sizes->logs = bytesUnder(data + "/tmp");
+        for (int i = 0; i < 2; i++) {
+            sizes->system[i] = bytesUnder(data + "/" + hosnext::kSystems[i].kind);
+        }
     }).detach();
 
     lv_obj_t* first = ui::card(p.body);
     lv_obj_t* downloads = ui::row(first, "Delete Downloads", "...", [] {
         ui::confirm("Delete Downloads?",
-                    "What is downloaded so far, and an unfinished install, are removed.",
-                    "Delete",
+                    "Downloaded and copied update packages are removed.", "Delete",
                     [] {
-                        std::vector<std::string> names = {"download", "rootfs.new", "rootfs.old"};
-                        // Of an installed one it is an update that may be half in its place.
-                        if (!installed(System::kMobile)) names.push_back("mobile.part");
-                        working("deleting...", names);
+                        empty("download");
+                        storageScreen();
                     },
                     true);
     });
-    lv_obj_t* caches = ui::row(first, "Clear Logs", "...", [] {
-        if (windowsInTheWay()) return;
-        ui::confirm("Clear Logs?", "Logs and temporary files are removed.", "Clear",
-                    [] { working("clearing...", {"tmp"}); });
+    lv_obj_t* logs = ui::row(first, "Clear Logs", "...", [] {
+        if (inTheWay()) return;
+        ui::confirm("Clear Logs?", "Logs and temporary files are removed.", "Clear", [] {
+            empty("tmp");
+            storageScreen();
+        });
     });
     lv_obj_t* second = ui::card(p.body);
-    lv_obj_t* windows = ui::row(second, "Erase Windows 11", "...", [] {
-        if (windowsInTheWay()) return;
-        ui::confirm("Erase Windows 11?",
-                    "Windows 11 and everything in it (programs, files, accounts, settings) is "
-                    "removed. This cannot be undone.",
-                    "Erase", [] {
-                        ui::confirm("Are You Sure?", "All of Windows 11's data will be lost.",
-                                    "Erase Windows 11", [] {
-                                        working("erasing...",
-                                                {"rootfs", "rootfs.new", "rootfs.old", "tmp"});
-                                    }, true);
-                    }, true);
-    }, ui::kRed);
-    lv_obj_t* mobile = ui::row(second, "Erase Windows 10 Mobile", "...", [] {
-        if (windowsInTheWay()) return;
-        ui::confirm("Erase Windows 10 Mobile?",
-                    "Windows 10 Mobile and everything in it (apps, files, accounts, settings) is "
-                    "removed. This cannot be undone.",
-                    "Erase", [] {
-                        ui::confirm("Are You Sure?",
-                                    "All of Windows 10 Mobile's data will be lost.",
-                                    "Erase Windows 10 Mobile", [] {
-                                        working("erasing...", {"mobile", "mobile.part",
-                                                             hosnext::kMobileKept, "tmp"});
-                                    }, true);
-                    }, true);
-    }, ui::kRed);
-    show([sizes, downloads, caches, windows, mobile] {
+    lv_obj_t* erase[2];
+    for (int i = 0; i < 2; i++) {
+        const System& s = hosnext::kSystems[i];
+        erase[i] = ui::row(second, std::string("Erase ") + s.name, "...", [&s] {
+            if (inTheWay()) return;
+            ui::confirm(std::string("Erase ") + s.name + "?",
+                        "The system and everything in it (apps, files, accounts, settings) is "
+                        "removed. This cannot be undone.",
+                        "Erase", [&s] { run("Erasing", "erase", s); }, true);
+        }, ui::kRed);
+    }
+    show([sizes, downloads, logs, first = erase[0], second = erase[1]] {
         auto fill = [](lv_obj_t* row, long long n) {
             if (n >= 0) lv_label_set_text(lv_obj_get_child(row, 0), gigabytes(n).c_str());
         };
         fill(downloads, sizes->downloads);
-        fill(caches, sizes->caches);
-        fill(windows, sizes->windows);
-        fill(mobile, sizes->mobile);
+        fill(logs, sizes->logs);
+        fill(first, sizes->system[0]);
+        fill(second, sizes->system[1]);
     });
+}
+
+void factoryReset() {
+    if (inTheWay()) return;
+    const System& s = *gSystem;
+    ui::confirm(std::string("Factory Reset ") + s.name + "?",
+                "Your apps, files, accounts and settings in it are erased. The system itself "
+                "stays. This cannot be undone.",
+                "Factory Reset", [&s] { run("Resetting", "reset", s); }, true);
 }
 
 void powerSheet() {
@@ -867,23 +734,105 @@ void powerSheet() {
                         {"Power Off", [] { power("shutdown"); }}});
 }
 
-// How Direct3D draws (persist.hosnext.gpu): it takes effect at the next start of Windows.
-void graphicsScreen() {
-    auto p = ui::page("graphics", "back", [] { gUp(); });
-    const bool off = GetProperty("persist.hosnext.gpu", "") == "0";
+// ---- display ----
+
+// Drawn in the other theme, or with the new value, once the tap that made it is over.
+void redrawDisplay() {
+    lv_async_call([](void*) { displayScreen(); }, nullptr);
+}
+
+struct Value {
+    const char* label;
+    const char* value;
+};
+
+void setting(lv_obj_t* card, const char* title, const char* property, const char* fallback,
+             const std::vector<Value>& values) {
+    const std::string now = GetProperty(property, fallback);
+    std::string shown = now;
+    std::vector<ui::Choice> choices;
+    for (const Value& v : values) {
+        if (now == v.value) shown = v.label;
+        choices.push_back({v.label, [property, value = v.value] {
+            SetProperty(property, value);
+            redrawDisplay();
+        }});
+    }
+    ui::row(card, title, shown, [title, choices] { ui::sheet(title, choices); });
+}
+
+void displayScreen() {
+    auto p = ui::page("Display", "Back", [] { gUp(); });
     lv_obj_t* c = ui::card(p.body);
-    auto choose = [](const char* value) {
-        SetProperty("persist.hosnext.gpu", value);
-        lv_async_call([](void*) { graphicsScreen(); }, nullptr);
-    };
-    ui::row(c, "Automatic", off ? "" : LV_SYMBOL_OK, [choose] { choose(""); }, ui::kText,
-            "The phone's GPU, where it can");
-    ui::row(c, "Off (software rendering)", off ? LV_SYMBOL_OK : "", [choose] { choose("0"); },
-            ui::kText, "Direct3D uses the processor");
-    ui::paragraph(p.body,
-                  "It takes effect at the next start of Windows 11. Windows 10 Mobile is always "
-                  "drawn by the processor.",
+    const bool dark = GetProperty("persist.hosnext.theme", "") == "dark";
+    ui::row(c, "Dark Recovery", dark ? "On" : "Off", [dark] {
+        SetProperty("persist.hosnext.theme", dark ? "light" : "dark");
+        ui::setDark(!dark);
+        redrawDisplay();
+    });
+    lv_obj_t* d = ui::card(p.body);
+    setting(d, "Rotation", "persist.hosnext.rotation", "0",
+            {{"0°", "0"}, {"90°", "90"}, {"180°", "180"}, {"270°", "270"}});
+    setting(d, "Brightness", "persist.hosnext.brightness", "60",
+            {{"20%", "20"}, {"40%", "40"}, {"60%", "60"}, {"80%", "80"}, {"100%", "100"}});
+    setting(d, "Screen Timeout", "persist.hosnext.screen_timeout", "300",
+            {{"1 minute", "60"}, {"5 minutes", "300"}, {"30 minutes", "1800"}, {"Never", "0"}});
+    ui::paragraph(p.body, "Rotation, brightness and timeout are those of HarmonyOS' screen.",
                   ui::fonts().footnote);
+    show(nullptr);
+}
+
+// ---- logs ----
+
+std::vector<std::string> logFiles() {
+    std::vector<std::string> found;
+    for (const std::string& dir : {gDir + "/tmp", container(*gSystem) + "/run"}) {
+        std::error_code e;
+        for (std::filesystem::directory_iterator i(dir, e), end; !e && i != end; i.increment(e)) {
+            struct stat st;
+            const std::string path = i->path().string();
+            // Regular files only: HarmonyOS writes there, and a link would be read as root.
+            if (lstat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            if (i->path().extension() == ".log") found.push_back(path);
+        }
+    }
+    std::sort(found.begin(), found.end());
+    return found;
+}
+
+// The end of a log: what went wrong is there.
+void logScreen(const std::string& path) {
+    auto p = ui::page(std::filesystem::path(path).filename().string(), "Logs",
+                      [] { logsScreen(); });
+    std::string text;
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0) {
+        if (lseek(fd, -4000, SEEK_END) < 0) lseek(fd, 0, SEEK_SET);
+        char buffer[4000];
+        const ssize_t n = read(fd, buffer, sizeof(buffer));
+        if (n > 0) text.assign(buffer, n);
+        close(fd);
+    }
+    lv_obj_t* c = ui::card(p.body);
+    lv_obj_set_style_pad_all(c, ui::pt(16), 0);
+    ui::paragraph(c, text.empty() ? "Empty." : text, ui::fonts().footnote, ui::kText);
+    lv_obj_update_layout(p.body);
+    lv_obj_scroll_to_y(p.body, LV_COORD_MAX, LV_ANIM_OFF);
+    show(nullptr);
+}
+
+void logsScreen() {
+    auto p = ui::page("Logs", "Recovery", [] { menuScreen(); });
+    const auto files = logFiles();
+    if (files.empty()) {
+        ui::paragraph(p.body, "There are no logs yet.");
+    } else {
+        lv_obj_t* c = ui::card(p.body);
+        for (const auto& path : files) {
+            ui::row(c, std::filesystem::path(path).filename().string(), LV_SYMBOL_RIGHT,
+                    [path] { logScreen(path); });
+        }
+    }
     show(nullptr);
 }
 
@@ -891,7 +840,7 @@ void graphicsScreen() {
 
 // A computer that asks is answered here: nothing else on this image can.
 void trustScreen() {
-    auto p = ui::page("trust a computer", "developer", [] { developerScreen(); });
+    auto p = ui::page("Trust a Computer", "Developer", [] { developerScreen(); });
     ui::paragraph(p.body, "Connect the computer and run “adb devices” on it. If nothing shows "
                           "up here, unplug the cable and plug it in again.");
     lv_obj_t* who = ui::paragraph(p.body, "Waiting for a computer...", ui::fonts().body, ui::kText);
@@ -917,7 +866,7 @@ void trustScreen() {
 
 void developerScreen() {
     namespace adb = hosnext::adb;
-    auto p = ui::page("developer", "back", [] { gUp(); });
+    auto p = ui::page("Developer", "Back", [] { gUp(); });
     const bool on = adb::enabled();
     // Drawn anew after a change, once the tap that made it is over.
     static const auto redraw = [] { lv_async_call([](void*) { developerScreen(); }, nullptr); };
@@ -980,32 +929,35 @@ void developerScreen() {
 }
 
 void menuScreen() {
-    auto p = ui::page("recovery");
+    auto p = ui::page("Recovery");
     lv_obj_t* t = ui::tiles(p.body);
     static const auto up = [] { menuScreen(); };
     if (installed() && !blocked(checks())) {
-        ui::tile(t, {"Start Windows", windowsText(), LV_SYMBOL_PLAY, ui::kAccent, true},
+        ui::tile(t, {"Start HarmonyOS", gSystem->name, LV_SYMBOL_PLAY, ui::kAccent, true},
                  [] { gQuit = true; });
     }
+    ui::tile(t, {"HarmonyOS", "Switch, install", LV_SYMBOL_DOWNLOAD, ui::kViolet},
+             [] { systemScreen(); });
     lv_obj_t* wifi = ui::tile(t, {"Wi-Fi", "Not connected", LV_SYMBOL_WIFI, ui::kTeal},
                               [] { wifiScreen(); });
-    ui::tile(t, {installed() ? "Windows" : "Install Windows",
-                 installed() ? "Choose, reinstall" : "11 Pro or 10 Mobile",
-                 LV_SYMBOL_DOWNLOAD, installed() ? ui::kViolet : ui::kAccent},
-             [] { systemScreen(); });
-    ui::tile(t, {"Storage", "Downloads, logs, erase", LV_SYMBOL_DRIVE, ui::kOrange},
+    ui::tile(t, {"Storage", "Downloads, erase", LV_SYMBOL_DRIVE, ui::kOrange},
              [] { storageScreen(); });
-    ui::tile(t, {"This Phone", "What Windows needs", LV_SYMBOL_OK, ui::kGreen},
-             [] { checkScreen(); });
-    ui::tile(t, {"Graphics", GetProperty("persist.hosnext.gpu", "") == "0" ? "Software" : "Automatic",
-                 LV_SYMBOL_IMAGE, ui::kMagenta},
-             [] { gUp = up; graphicsScreen(); });
+    ui::tile(t, {"Factory Reset", "Erase user data", LV_SYMBOL_REFRESH, ui::kDanger}, [] {
+        if (installed()) factoryReset();
+        else ui::confirm("Nothing to Reset", "HarmonyOS is not installed.", "OK", [] {});
+    });
+    ui::tile(t, {"Display", "Rotation, brightness", LV_SYMBOL_IMAGE, ui::kGreen},
+             [] { gUp = up; displayScreen(); });
     ui::tile(t, {"Developer", hosnext::adb::enabled() ? "ADB is on" : "ADB is off",
                  LV_SYMBOL_USB, ui::kSteel},
              [] { gUp = up; developerScreen(); });
+    ui::tile(t, {"Logs", "Why it did not start", LV_SYMBOL_LIST, ui::kSteel},
+             [] { logsScreen(); });
+    ui::tile(t, {"This Device", "What it needs", LV_SYMBOL_OK, ui::kGreen},
+             [] { checkScreen(); });
     ui::tile(t, {"Power", "Restart, turn off", LV_SYMBOL_POWER, ui::kDanger},
              [] { powerSheet(); });
-    ui::tile(t, {"About", "By techyminati, GPL", LV_SYMBOL_LIST, ui::kSteel},
+    ui::tile(t, {"About", "By techyminati", LV_SYMBOL_EYE_OPEN, ui::kAccent},
              [] { gUp = up; aboutScreen(); });
     show([wifi] {
         const WifiStatus s = hosnext::wifiStatus();
@@ -1016,11 +968,12 @@ void menuScreen() {
 
 // ---- the splash ----
 
-// The name in the middle of a black screen: the splash, and what hosnext-logo keeps up.
+// The name in the middle of the screen: the splash, and what hosnext-logo keeps up.
 void drawName() {
     lv_obj_t* s = lv_screen_active();
-    lv_obj_set_style_bg_color(s, lv_color_black(), 0);
-    lv_obj_t* name = ui::label(s, "HosNextGSI", ui::fonts().huge, ui::kText);
+    lv_obj_set_style_bg_color(s, lv_color_hex(ui::kBackground), 0);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    lv_obj_t* name = ui::label(s, "HosNextGSI", ui::fonts().largeTitle, ui::kText);
     lv_obj_center(name);
     lv_obj_t* line = lv_obj_create(s);
     lv_obj_remove_style_all(line);
@@ -1088,8 +1041,10 @@ int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
     // For testing from adb: setprop hosnext.recovery.show 1.
     forced |= GetProperty("hosnext.recovery.show", "") == "1";
-    gLanguage = &hosnext::languageFor(GetProperty("persist.hosnext.language", ""));
-    if (GetProperty("persist.hosnext.system", "") == "mobile") gSystem = System::kMobile;
+    if (const System* s = hosnext::systemOf(GetProperty("persist.hosnext.system", "phone").c_str())) {
+        gSystem = gInstalls = s;
+    }
+    ui::setDark(GetProperty("persist.hosnext.theme", "") == "dark");
     if (!logo) settle();
     gFirstRun = !installed();
     // Opened first, so that a press while the screen is coming up counts.
@@ -1110,7 +1065,7 @@ int main(int argc, char** argv) {
     lv_indev_set_read_cb(touch, readTouch);
     if (!ui::init(gDisplay.width(), gDisplay.height(), gFonts.c_str())) return 1;
     if (logo) {
-        // Until Windows has drawn (hosnext-display) or the menu is up; never for good.
+        // Until HarmonyOS has drawn (hosnext-display) or the menu is up; never for good.
         drawName();
         lv_refr_now(nullptr);
         const uint32_t start = millis();
@@ -1119,7 +1074,7 @@ int main(int argc, char** argv) {
         gDisplay.close();
         return 0;
     }
-    // Windows is not started on a phone that would not run it.
+    // HarmonyOS is not started on a device that would not run it.
     const bool unfit = !gFirstRun && blocked(checks());
     if (!gFirstRun && !forced && !unfit && !recoveryAsked()) {
         gDisplay.close();

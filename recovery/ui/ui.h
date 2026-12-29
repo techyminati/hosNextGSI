@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A Metro look on LVGL: the few pieces the recovery's screens are made of. Black, one accent
-// colour, large light type at the left edge, flat squares, no shadows and no round corners.
-// Sizes are in points, of a screen 390 points wide.
+// The look of the recovery's screens on LVGL, near HarmonyOS': a soft background, rounded cards,
+// pill buttons, one blue accent and a large title; light or dark. Sizes are in points, of a
+// screen 390 points wide.
 #pragma once
 
 #include <functional>
@@ -12,13 +12,16 @@
 
 namespace ui {
 
-constexpr uint32_t kBackground = 0x000000, kCard = 0x1F1F1F, kText = 0xFFFFFF,
-                   kSecondary = 0xA6A6A6, kAccent = 0x0078D7, kLink = 0x4CA9F0, kRed = 0xFF5B4D,
-                   kDanger = 0xC50F1F, kSeparator = 0x3D3D3D, kKeyboard = 0x141414,
-                   kKey = 0x333333;
+// The colours that follow the theme: setDark() changes them, for what is drawn from then on.
+inline uint32_t kBackground = 0xF1F3F5, kCard = 0xFFFFFF, kText = 0x191919, kSecondary = 0x6E7177,
+                kSeparator = 0xE5E6E9, kPressed = 0xE3E5E9, kKeyboard = 0xE4E6EA,
+                kKey = 0xFFFFFF;
+constexpr uint32_t kAccent = 0x0A59F7, kRed = 0xE84026, kDanger = 0xE84026;
 // The tiles' other colours.
-constexpr uint32_t kTeal = 0x00797A, kViolet = 0x744DA9, kGreen = 0x107C10, kOrange = 0xB84A00,
-                   kSteel = 0x4A5459, kMagenta = 0xB4009E;
+constexpr uint32_t kTeal = 0x00A0B0, kViolet = 0x7B5CF5, kGreen = 0x27A35A, kOrange = 0xF08A18,
+                   kSteel = 0x6B7480;
+
+void setDark(bool dark);
 
 struct Fonts {
     lv_font_t *huge, *largeTitle, *title, *body, *bold, *footnote, *key;
