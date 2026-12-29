@@ -1,5 +1,5 @@
-// hosnext-power: what system_server tells the power HAL, for a phone that runs Windows
-// (PocketNT) without it.
+// hosnext-power: what system_server tells the power HAL, for a phone that runs HarmonyOS
+// without it.
 // Only android.hardware.power is used (AIDL: the vendors this image runs on have no other);
 // nothing here knows the vendor.
 //
@@ -11,8 +11,8 @@
 //   --boost    the INTERACTION and DISPLAY_UPDATE_IMMINENT boosts, repeated
 //   --mode N   holds the Mode numbered N (Mode.aidl)
 //   --uclamp N the scheduler's own request, on any vendor: N of 1024 as the least utilisation
-//              of the threads of pntgpu, hosnext-display, every Windows process (pocketnt) and
-//              those named with --proc, so that their CPUs are fast from the first frame
+//              of the threads of render_service, composer_host, hosnext-display and those
+//              named with --proc, so that their CPUs are fast from the first frame
 // --active SECONDS counts as touched for that long and then exits: for measurements.
 #include <aidl/android/hardware/power/IPower.h>
 #include <android/binder_manager.h>
@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <set>
 #include <string>
 #include <vector>
@@ -98,13 +99,25 @@ static std::vector<pollfd> touchscreens() {
     return fds;
 }
 
-// The file a process runs, without its directory. Not its comm: PocketNT starts programs as
-// /proc/self/exe, which leaves "exe" there.
+// The program a process runs, without its directory. Not its comm. HarmonyOS' programs all run
+// as msh, started as "msh +ROOT PROGRAM ...", so for msh the program is the third argument.
 static std::string program(const std::string& proc) {
     char path[256];
     const ssize_t n = readlink((proc + "/exe").c_str(), path, sizeof(path));
     if (n <= 0) return "";
-    const std::string file(path, n);
+    const std::string exe(path, n);
+    if (exe.substr(exe.rfind('/') + 1) != "msh") return exe.substr(exe.rfind('/') + 1);
+
+    // Zeroed, so the last byte is a NUL and every string below ends.
+    char args[1024] = {};
+    FILE* f = fopen((proc + "/cmdline").c_str(), "re");
+    if (!f) return "";
+    const size_t len = fread(args, 1, sizeof(args) - 1, f);
+    fclose(f);
+    const char* arg = args;
+    for (int i = 0; i < 2 && arg < args + len; i++) arg += strlen(arg) + 1;
+    if (arg >= args + len) return "";
+    const std::string file(arg);
     return file.substr(file.rfind('/') + 1);
 }
 
@@ -153,8 +166,8 @@ static int64_t cpuTicks(int32_t pid) {
     return user + system;
 }
 
-// Whether frames are being drawn: pntgpu and hosnext-display together used a fifth of a CPU or
-// more over the last quarter second. An idle screen's frames do not add up to that.
+// Whether frames are being drawn: render_service, composer_host and hosnext-display together
+// used a fifth of a CPU or more over the last quarter second. An idle screen's frames do not add up to that.
 struct Drawing {
     std::vector<int32_t> pids;
     int64_t at = 0, ticks = 0;
@@ -167,7 +180,7 @@ struct Drawing {
     }
 
     void start(int64_t now) {
-        pids = processes({"pntgpu", "hosnext-display"});
+        pids = processes({"render_service", "composer_host", "hosnext-display"});
         at = now;
         ticks = used();
         busy = false;
@@ -199,7 +212,8 @@ int main(int argc, char** argv) {
     int64_t hold = 3000000000LL, cap = 5000000000LL;
     int clamp = 0;
     std::vector<Mode> modes;
-    std::vector<std::string> names = {"pntgpu", "hosnext-display", "pocketnt"};
+    std::vector<std::string> names = {"render_service", "composer_host", "hosnext-display",
+                                       "com.ohos.sceneboard"};
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : "";
