@@ -1,40 +1,55 @@
 # winGSI
 
-A generic arm64 Android GSI that boots straight into Windows 11 ARM64, with no zygote and no
-Android apps. It runs Windows on PocketNT, a user-mode NT kernel. It keeps only enough of
-Android to run the device's own vendor HALs.
+A generic arm64 Android GSI that boots straight into Windows, with no zygote and no Android apps.
+You choose which one in winGSI Recovery, and can have both:
 
-winGSI is free and open source software by Aryan Sinha (techyminati) under the GPL. Source: https://github.com/techyminati/iGSI
+| | Windows 11 Pro 26H2 | Windows 10 Mobile |
+| --- | --- | --- |
+| Made for | Windows' programs, mouse and keyboard | a phone's screen and fingers |
+| Runs on | [PocketNT](https://github.com/everettjf/PocketNT), a user-mode NT kernel | [WinDroid](https://github.com/WindySha/WinDroid)'s kernel, a modified PocketNT |
+| Build | 26300.10251, ARM64 | 10.0.15254, ARM64 |
+| Comes from | Microsoft's server, on the phone itself | a `windows.w10p` that you bring |
+| Free space | about 14 GB | about 3 GB |
+| Direct3D | on the GPU with Vulkan 1.3, else in software | in software |
+
+winGSI keeps only enough of Android to run the device's own vendor HALs.
+
+winGSI is free and open source software by Aryan Sinha (techyminati) under the GPL. Source: https://github.com/techyminati/winGSI
 
 **winGSI is based on [PocketNT](https://github.com/everettjf/PocketNT) and on [iGSI](https://github.com/erfanoabdi/iGSI) by Erfan Abdi (erfanoabdi), which is based on [iDroid](https://github.com/tiann/idroid).**
-It is not made or endorsed by PocketNT, iDroid, or Microsoft.
+Windows 10 Mobile runs thanks to [WinDroid](https://github.com/WindySha/WinDroid) by WindySha.
+It is not made or endorsed by any of these projects, or by Microsoft.
 
-The image holds no Microsoft software. winGSI Recovery downloads Windows 11 Pro 26H2 build
-26300.10251 from Microsoft on the phone itself. You need your own Windows licence.
+The image holds no Microsoft software, and you need your own Windows licence.
 
 ## Status
 
-**In development.** Tested on a few devices.
+**In development.** Tested on a few devices. Windows 10 Mobile is new here and has not been tried
+on a device yet.
 
 ## Screenshots
 
 winGSI Recovery, which installs Windows and looks after it:
 
-| Start | Welcome | Language | License terms |
+| Start | Welcome | Choose Windows | Windows 10 Mobile |
 | --- | --- | --- | --- |
-| ![The winGSI name at start](docs/images/recovery-splash.png) | ![The welcome page](docs/images/recovery-welcome.png) | ![The list of languages](docs/images/recovery-language.png) | ![The license terms](docs/images/recovery-license.png) |
+| ![The winGSI name at start](docs/images/recovery-splash.png) | ![The welcome page](docs/images/recovery-welcome.png) | ![Windows 11 Pro or Windows 10 Mobile](docs/images/recovery-windows.png) | ![How to bring the image](docs/images/recovery-mobile.png) |
 
-| Menu | Wi-Fi | Power | About |
+| Wi-Fi | Language | License terms | Installing |
 | --- | --- | --- | --- |
-| ![The menu of tiles](docs/images/recovery-menu.png) | ![The list of networks](docs/images/recovery-wifi.png) | ![The power menu](docs/images/recovery-power.png) | ![Credits and license](docs/images/recovery-about.png) |
+| ![The list of networks](docs/images/recovery-wifi.png) | ![The list of languages](docs/images/recovery-language.png) | ![The license terms](docs/images/recovery-license.png) | ![The download's progress](docs/images/recovery-install.png) |
+
+| Menu | Storage | Power | About |
+| --- | --- | --- | --- |
+| ![The menu of tiles](docs/images/recovery-menu.png) | ![What to delete](docs/images/recovery-storage.png) | ![The power menu](docs/images/recovery-power.png) | ![Credits and license](docs/images/recovery-about.png) |
 
 ## Needs
 
 - An unlocked bootloader.
 - A phone that takes a GSI, arm64.
 - A kernel with 4 KB pages.
-- About 14 GB free.
-- Vulkan 1.3 for Direct3D on the GPU. Without it, Direct3D runs in software.
+- About 14 GB free for Windows 11, 3 GB for Windows 10 Mobile.
+- Vulkan 1.3 for Windows 11's Direct3D on the GPU. Without it, Direct3D runs in software.
 
 ## Required patch
 
@@ -65,8 +80,8 @@ This tree goes in `device/wingsi` of a LineageOS 24.0 checkout.
 
 Build `userdebug`; `user` builds are not supported.
 
-To rebuild the PocketNT binaries in `prebuilt/`, run `prebuilt/build.sh`. You need an NDK,
-CMake, Ninja and Zig 0.17.
+To rebuild the PocketNT and WinDroid binaries in `prebuilt/`, run `prebuilt/build.sh`. You need an
+NDK, CMake, Ninja, Zig 0.17, and Rust with the target `aarch64-linux-android`.
 
 ## Flash
 
@@ -78,24 +93,55 @@ Verified boot has to be off for `system`; flash your device's `vbmeta` from the 
     fastboot flash system system.img
     fastboot reboot
 
-The first boot opens winGSI Recovery: join Wi-Fi and install Windows. Later boots go straight to
+The first boot opens winGSI Recovery: choose a Windows and install it. Later boots go straight to
 Windows. Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
+## Choose a Windows
+
+**Windows 11 Pro:** join Wi-Fi, choose a language, accept the terms. Recovery downloads it from
+Microsoft and installs it.
+
+**Windows 10 Mobile:** Recovery does not download it, as Microsoft offers no download. You bring its
+image, `windows.w10p`, and the right to use it; WinDroid's
+[docs/windows-image.md](https://github.com/WindySha/WinDroid/blob/main/docs/windows-image.md) says how
+one is made. Turn on ADB in Recovery's Developer Options, open Windows 10 Mobile there, and:
+
+    adb push windows.w10p /data/wingsi/download/
+
+Then tap Install. This Windows has had no security updates for years: keep accounts and passwords
+that matter out of it.
+
+To change to the other one, open Recovery, then Windows, tap it, and choose "Use This One". Each
+keeps its own files, and Storage erases them separately. The choice is the property
+`persist.wingsi.system`: `windows11` or `mobile`.
+
 ## Screen
+
+In Windows 11:
 
 - Tap is a click.
 - Long press is a right click.
 - Two fingers scroll.
+- Hold Volume Up for a second to start Windows' own on-screen keyboard (`osk.exe`). This is untried.
+
+In Windows 10 Mobile:
+
+- It gets up to ten fingers as they are, and has its own keyboard.
+- Its picture is always 1440 by 2560, scaled to the panel, with black where the shapes differ.
+- A mouse's left button is a finger.
+- Hold the power key for three seconds to shut it down.
+
+In both:
+
 - An external keyboard and mouse work through evdev. They need no Bluetooth.
 - The power key turns the panel off.
-- The volume keys are handled by `display/`. Hold Volume Up for a second to start Windows' own
-  on-screen keyboard (`osk.exe`). This is untried.
+- The volume keys are handled by `display/`.
 
 Settings are properties, set with `setprop` or in the build:
 
-- `persist.wingsi.dpi`: the scale.
+- `persist.wingsi.dpi`: the scale, for Windows 11.
 - `persist.wingsi.rotation`: `0`, `90`, `180` or `270`.
-- `persist.wingsi.gpu=0`: GPU setting, off.
+- `persist.wingsi.gpu=0`: GPU setting, off, for Windows 11.
 - `persist.wingsi.brightness`: the backlight, `1` to `100`.
 - `persist.wingsi.screen_timeout`: seconds until the screen turns off; `0` means never.
 
@@ -121,12 +167,13 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 
 | Path | What |
 | --- | --- |
-| `recovery/` | setup and recovery screens, Wi-Fi, Windows download |
+| `recovery/` | setup and recovery screens, Wi-Fi, installing either Windows |
 | `display/` | puts Windows' picture on the screen; touch, volume keys, brightness |
 | `audio/` | sound, on Android's HAL |
 | `perf/` | power HAL hints |
 | `pocketnt/` | PocketNT's source, vendored ([README](pocketnt/README.md)) |
-| `prebuilt/` | PocketNT's binaries and the build script |
+| `windroid/` | WinDroid's kernel and unpacker for Windows 10 Mobile, vendored ([README](windroid/README.md)) |
+| `prebuilt/` | the binaries of both and the build script |
 | `rootdir/` | init scripts |
 | `slim/` | optional removal of unused parts, off by default |
 | `patches/` | changes to the Android tree that cannot live here ([README](patches/README)) |
@@ -138,5 +185,6 @@ Logs are in `/data/wingsi/tmp`.
 ## License
 
 GPL-3.0-or-later, see [`LICENSE`](LICENSE). PocketNT is GPL-3.0; its notices are in
-[`pocketnt/LICENSE`](pocketnt/LICENSE). Credits and third-party licenses are in
+[`pocketnt/LICENSE`](pocketnt/LICENSE). WinDroid is GPL-3.0, too: [`windroid/LICENSE`](windroid/LICENSE).
+Credits and third-party licenses are in
 [`CREDITS.md`](CREDITS.md).
