@@ -173,9 +173,11 @@ void install(const System& s, const std::string& zip) {
     say("step finish");
     if (!isFile(root + "/system/bin/init")) die("the new HarmonyOS has no init");
     putFile(fresh + "/msh.sha256", sha256(readFile(mshBin())) + "\n", false);
+    // The mark goes along with the rest: cut off at any moment, it is all there or not at all.
+    putFile(fresh + "/installed", std::string(s.version) + "\n", false);
+    sync();
     moveFile(fresh, c);
     g_unfinished.clear();
-    putFile(c + "/installed", std::string(s.version) + "\n", false);
 }
 
 void upgrade(const System& s) {
