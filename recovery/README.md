@@ -28,11 +28,11 @@ installed when `/data/hosnext/KIND/installed` exists (`KIND` is `phone` or `pc`)
     adb -s SERIAL shell /system_ext/bin/hosnext-recovery --dir /data/hosnext-test --show
     adb -s SERIAL logcat -s hosnext-recovery hosnext-wifi
 
-This version has not been compiled or run on a device.
-
 ## Third-party code
 
 - LVGL 9.5.0 (MIT, `third_party/lvgl/LICENCE.txt`), `src/libs/thorvg` removed.
 - Inter (SIL OFL 1.1, `third_party/inter/LICENSE.txt`).
+- Material Symbols by Google (Apache-2.0, `third_party/symbols/LICENSE.txt`): the icons, a small
+  part of the font, made by `third_party/symbols/make.py`.
 - From the AOSP tree, linked: libnetutils' DHCP client, netd's and DnsResolver's AIDL, the
   Wi-Fi HAL's AIDL and HIDL, libgui (Apache-2.0). The vendor's wpa_supplicant is run, not linked.
