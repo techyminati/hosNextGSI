@@ -235,8 +235,8 @@ private:
         const int half = (g.h + 1) / 2;
         const size_t needed = planar ? uv + uv / 2 : uv + stride * size_t(g.y / 2 + half - 1) + row;
         // The sizes are HarmonyOS' word: none may run over what is checked here.
-        if (!from || m.stride < 0 || m.uv > m.size || ten != (bytes == 2) || to < row || to * size_t(g.h) > m.uv ||
-            m.uv + to * size_t(half) > m.size || needed > length) {
+        if (!from || m.stride < 0 || m.uv > m.size || ten != (bytes == 2) || to < row ||
+            to * size_t(g.h) > m.uv || m.uv + to * size_t(half) > m.size || needed > length) {
             ALOGW("video: picture %dx%d layout %d does not fit: row %d of %zu, %zu of %zu bytes",
                   g.w, g.h, g.format, m.stride, row, length, needed);
             return false;
@@ -386,7 +386,8 @@ private:
         }
         const int w = m.w < mShape.w ? m.w : mShape.w, h = m.h < mShape.h ? m.h : mShape.h;
         const size_t from = size_t(m.stride), row = size_t(w & ~1) * bytes;
-        if (m.stride < 0 || m.uv > m.size || from < row || m.uv < from * size_t(h) || m.uv + from * size_t(h / 2) > m.size) {
+        if (m.stride < 0 || m.uv > m.size || from < row || m.uv < from * size_t(h) ||
+            m.uv + from * size_t(h / 2) > m.size) {
             mError = -201;
             return -1;
         }
