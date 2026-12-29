@@ -129,6 +129,11 @@ bool Session::receive() {
                 mSound = mMemory;
                 mMemory = -1;
             }
+            // A camera's is of no use here, and must not be taken for the next line's.
+            if (line.rfind("c ", 0) == 0 && mMemory >= 0 && end + 1 == mIn.size()) {
+                ::close(mMemory);
+                mMemory = -1;
+            }
             if (line.rfind("f ", 0) == 0) {
                 picture(line);
             } else if (sscanf(line.c_str(), "d %d %d %d %d", &x, &y, &w, &h) == 4) {
