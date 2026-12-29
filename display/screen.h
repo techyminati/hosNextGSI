@@ -4,33 +4,33 @@
 
 #include <stdint.h>
 
-#include "session.h"
+#include <functional>
+
+#include "buffers.h"
+#include "viewport.h"
 
 namespace hosnext::screen {
 
 struct Mode {
-    int width = 0, height = 0;
+    int width = 0, height = 0, hz = 60, ppi = 0;
 };
 
-// The panel's size as it is built in; false where there is no screen.
+// The panel as it is built in; false where there is no screen.
 bool mode(Mode* m);
 
-// Opens a black layer over all of it. `rotation`: how far Windows' picture is turned clockwise on
-// it, in degrees. Waits for SurfaceFlinger, and ends the process when that ends.
-bool open(int rotation);
+// Opens a black layer over all of it, hidden until the first picture, and the layers HarmonyOS'
+// pictures go on. Waits for SurfaceFlinger, and ends the process when that ends.
+bool open(const Viewport& viewport);
 const Mode& size();
 
-// Whether pictures keep their shape, with black beside them, or fill the panel (fit.h).
-void keepShape(bool keep);
+// D_SHOW. The fences are already waited for. `done` is called once, when the buffers that were on
+// the screen before are free again; possibly on another thread, or before this returns.
+void show(const DMsg& m, Buffers& buffers, std::function<void()> done);
+// HarmonyOS has ended: the picture stays, nothing of it is held any more.
+void forget(Buffers& buffers);
 
-// Draws this part of a picture.
-void draw(const uint32_t* pixels, int width, int height, int stride, Box dirty);
-
-// The mouse's arrow, its tip at x, y of a picture of this size.
-void pointer(bool shown, int x, int y, int width, int height);
-
-// A point of the panel, 0..1 each way, in a picture of this size.
-void toPicture(float u, float v, int width, int height, int* x, int* y);
+// Calls `beat` with the time of each refresh of the panel, from a thread of its own.
+void beats(std::function<void(int64_t)> beat);
 
 void power(bool on);
 void brightness(float level);  // 0..1

@@ -1,30 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Derived in part from iGSI's display/host.cpp.
+// Derived in part from iGSI's display/host.cpp, and from Droidmony's native/screen.cc (the
+// layers, AGPL-3.0-only).
 #define LOG_TAG "hosnext-display"
 
 #include "screen.h"
 
-#include <math.h>
-#include <sys/system_properties.h>
+#include <poll.h>
+#include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include <android/native_window.h>
 #include <binder/IServiceManager.h>
 #include <binder/ProcessState.h>
+#include <gui/DisplayEventReceiver.h>
+#include <gui/LayerState.h>
 #include <gui/Surface.h>
 #include <gui/SurfaceComposerClient.h>
 #include <gui/SurfaceControl.h>
 #include <log/log.h>
 #include <ui/DisplayMode.h>
+#include <ui/Fence.h>
 #include <ui/PixelFormat.h>
 #include <utils/String16.h>
 #include <utils/String8.h>
 
 #include "backlight.h"
-#include "fit.h"
 
 using namespace android;
 using Transaction = SurfaceComposerClient::Transaction;
@@ -35,18 +41,109 @@ namespace {
 // Below Recovery's layer (0x40000001), above the boot animation's.
 constexpr int32_t kLayerZ = 0x40000000;
 constexpr int kPowerOff = 0, kPowerOn = 2;  // the composer HAL's
-constexpr int kArrow = 20;                  // the pointer's rows, before it is enlarged
 
 sp<SurfaceComposerClient> gClient;
 sp<IBinder> gToken;
-sp<SurfaceControl> gRoot, gPicture, gPointer;
-sp<Surface> gRootSurface, gPictureSurface;
+sp<SurfaceControl> gRoot;
+sp<Surface> gRootSurface;
 Mode gSize;
-int gRotation = 0;
-int gWidth = 0, gHeight = 0;  // of the picture's layer
+Viewport gViewport;
 float gLevel = -1;
 bool gLights = false;  // the brightness is the lights HAL's
-bool gKeepShape = false;
+
+// Each of HarmonyOS' layers is a buffer's or a plain colour's: one of the two is shown.
+struct Layer {
+    sp<SurfaceControl> picture, colour;
+    u64 ino = 0;  // of the buffer on it, which is pinned
+    bool shown = false;
+};
+Layer gLayers[D_MAXL];
+std::mutex gLock;  // of the layers and the pacing
+bool gVisible = false;
+
+// Every picture gets a refresh of the panel of its own. Given to Android as soon as they are
+// finished, pictures of a fluent movement come in pairs for the same refresh and one is dropped.
+int64_t gBeatAt = 0, gBeatLength = 8333333, gSlot = 0;
+
+int64_t nanoseconds() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+// When the next picture should be on the screen; 0: whenever. Called with gLock held.
+int64_t nextSlot() {
+    const int64_t now = nanoseconds(), length = gBeatLength, beat = gBeatAt;
+    const int64_t at = now + length * 3 / 4;
+    if (!beat || now > beat + 1000000000) return 0;
+    int64_t t = beat + (at > beat ? (at - beat + length - 1) / length : 0) * length;
+    if (t < gSlot + length / 2) t += length * ((gSlot + length / 2 - t) / length + 1);
+    if (t > at + length * 3) t = at;
+    gSlot = t;
+    return t - length / 2;
+}
+
+Rect rect(const Box& b) {
+    return Rect(b.left, b.top, b.right, b.bottom);
+}
+
+sp<SurfaceControl> child(const char* name, int32_t kind, int z) {
+    sp<SurfaceControl> layer = gClient->createSurface(
+            String8(name), 0, 0, PIXEL_FORMAT_RGBA_8888,
+            kind | ISurfaceComposerClient::eHidden, gRoot->getHandle());
+    if (layer == nullptr || !layer->isValid()) return nullptr;
+    Transaction().setLayer(layer, z).apply();
+    return layer;
+}
+
+// Puts one of HarmonyOS' layers on `layer`; false if there is nothing of it to see.
+bool put(Transaction& t, Layer& layer, const DLayer& d, Buffers& buffers) {
+    const Box to = gViewport.place({d.dst[0], d.dst[1], d.dst[0] + d.dst[2], d.dst[1] + d.dst[3]});
+    if (to.left >= to.right || to.top >= to.bottom) return false;
+    if (d.flags & 1) {
+        const half3 colour((d.color & 255) / 255.f, (d.color >> 8 & 255) / 255.f,
+                           (d.color >> 16 & 255) / 255.f);
+        t.setColor(layer.colour, colour).setAlpha(layer.colour, d.alpha);
+        t.setCrop(layer.colour, Rect(to.right - to.left, to.bottom - to.top));
+        t.setPosition(layer.colour, to.left, to.top).show(layer.colour).hide(layer.picture);
+        layer.ino = 0;
+        return true;
+    }
+    const sp<GraphicBuffer> buffer = buffers.pin(d.ino);
+    if (buffer == nullptr) {
+        static int said;
+        if (said++ < 10) ALOGW("unknown buffer %llu", static_cast<unsigned long long>(d.ino));
+        return false;
+    }
+    // A layer's own axes are those of the buffer once it is turned, and so is its crop.
+    const int width = buffer->getWidth(), height = buffer->getHeight();
+    const int quarters = ((d.flags >> 2 & 3) + gViewport.quarters) & 3;
+    const Box crop = turnBox(
+            {d.crop[0], d.crop[1], d.crop[0] + d.crop[2], d.crop[1] + d.crop[3]}, width, height,
+            quarters);
+    if (crop.left >= crop.right || crop.top >= crop.bottom) {
+        buffers.drop(d.ino);
+        return false;
+    }
+    const float sx = float(to.right - to.left) / float(crop.right - crop.left);
+    const float sy = float(to.bottom - to.top) / float(crop.bottom - crop.top);
+    t.setBuffer(layer.picture, buffer);
+    t.setTransform(layer.picture, gViewport.transform(d.flags >> 2 & 3));
+    t.setCrop(layer.picture, rect(crop));
+    t.setMatrix(layer.picture, sx, 0, 0, sy);
+    t.setPosition(layer.picture, to.left - crop.left * sx, to.top - crop.top * sy);
+    t.setAlpha(layer.picture, d.alpha);
+    t.setFlags(layer.picture, d.flags & 2 ? layer_state_t::eLayerOpaque : 0,
+               layer_state_t::eLayerOpaque);
+    // A picture whose white is brighter than an ordinary one: sRGB that goes beyond its white.
+    const float over = std::max(1.f, d.over);
+    t.setDataspace(layer.picture, over > 1 ? static_cast<ui::Dataspace>(0x18810000)
+                                           : ui::Dataspace::UNKNOWN);
+    t.setExtendedRangeBrightness(layer.picture, over, over);
+    t.show(layer.picture).hide(layer.colour);
+    layer.ino = d.ino;
+    return true;
+}
 
 bool find(ui::DisplayMode* mode) {
     std::vector<PhysicalDisplayId> ids;
@@ -59,86 +156,19 @@ bool find(ui::DisplayMode* mode) {
            SurfaceComposerClient::getActiveDisplayMode(gToken, mode) == NO_ERROR;
 }
 
-// A layer of width by height turned and enlarged to where the picture has x, y. x' = dsdx x +
-// dtdy y, y' = dtdx x + dsdy y.
-void place(Transaction& t, const sp<SurfaceControl>& layer, float x, float y, float sx, float sy) {
-    const float w = gSize.width, h = gSize.height;
-    switch (gRotation) {
-    case 90: t.setMatrix(layer, 0, sx, -sy, 0).setPosition(layer, w - y, x); break;
-    case 180: t.setMatrix(layer, -sx, 0, 0, -sy).setPosition(layer, w - x, h - y); break;
-    case 270: t.setMatrix(layer, 0, -sx, sy, 0).setPosition(layer, y, h - x); break;
-    default: t.setMatrix(layer, sx, 0, 0, sy).setPosition(layer, x, y);
-    }
-}
-
-// The panel's size along the picture's own axes.
-Mode panel() {
-    return gRotation % 180 ? Mode{gSize.height, gSize.width} : gSize;
-}
-
-Fit fitted(int width, int height) {
-    return fit(width, height, panel().width, panel().height, gKeepShape);
-}
-
-bool makePicture(int width, int height) {
-    if (gPicture != nullptr) Transaction().reparent(gPicture, nullptr).apply();
-    gPictureSurface.clear();
-    gWidth = gHeight = 0;
-    gPicture = gClient->createSurface(String8("HosNextGSI Windows"), width, height,
-                                      PIXEL_FORMAT_RGBA_8888, ISurfaceComposerClient::eOpaque,
-                                      gRoot->getHandle());
-    if (gPicture == nullptr || !gPicture->isValid()) {
-        gPicture.clear();
-        return false;
-    }
-    const Fit f = fitted(width, height);
-    Transaction t;
-    place(t, gPicture, f.left, f.top, f.scaleX, f.scaleY);
-    t.setLayer(gPicture, 1).show(gPicture).show(gRoot).apply();
-    gPictureSurface = gPicture->getSurface();
-    ANativeWindow_setBuffersGeometry(gPictureSurface.get(), width, height,
-                                     WINDOW_FORMAT_RGBA_8888);
-    gWidth = width, gHeight = height;
-    return true;
-}
-
-void makePointer() {
-    gPointer = gClient->createSurface(String8("HosNextGSI pointer"), kArrow, kArrow,
-                                      PIXEL_FORMAT_RGBA_8888, ISurfaceComposerClient::eHidden,
-                                      gRoot->getHandle());
-    if (gPointer == nullptr || !gPointer->isValid()) {
-        gPointer.clear();
-        return;
-    }
-    Transaction().setLayer(gPointer, 2).apply();
-    const sp<Surface> surface = gPointer->getSurface();
-    ANativeWindow_setBuffersGeometry(surface.get(), kArrow, kArrow, WINDOW_FORMAT_RGBA_8888);
-    ANativeWindow_Buffer b;
-    if (ANativeWindow_lock(surface.get(), &b, nullptr) != 0) return;
-    for (int y = 0; y < b.height; y++) {
-        uint32_t* row = static_cast<uint32_t*>(b.bits) + size_t(y) * b.stride;
-        for (int x = 0; x < b.width; x++) {
-            // A white triangle with a black edge.
-            const int last = y < 14 ? y : 19 - y;
-            const bool edge = x == 0 || x == last || (y >= 14 && x >= last - 1);
-            row[x] = y > 18 || x > last ? 0 : edge ? 0xff000000u : 0xffffffffu;
-        }
-    }
-    ANativeWindow_unlockAndPost(surface.get());
-}
-
 }  // namespace
 
 bool mode(Mode* m) {
     ProcessState::self()->startThreadPool();
     ui::DisplayMode found;
     if (!find(&found)) return false;
-    *m = {found.resolution.getWidth(), found.resolution.getHeight()};
+    *m = {found.resolution.getWidth(), found.resolution.getHeight(),
+          int(found.peakRefreshRate + 0.5f), int((found.xDpi + found.yDpi) / 2 + 0.5f)};
     return true;
 }
 
-bool open(int rotation) {
-    ProcessState::self()->startThreadPool();
+bool open(const Viewport& viewport) {
+    if (!mode(&gSize)) return false;
     const sp<IBinder> flinger =
             defaultServiceManager()->waitForService(String16("SurfaceFlingerAIDL"));
     // Its layers die with it: end, and init starts this again.
@@ -147,11 +177,7 @@ bool open(int rotation) {
     };
     static sp<Death> death = sp<Death>::make();
     if (flinger != nullptr) flinger->linkToDeath(death);
-
-    ui::DisplayMode found;
-    if (!find(&found)) return false;
-    gSize = {found.resolution.getWidth(), found.resolution.getHeight()};
-    gRotation = rotation;
+    gViewport = viewport;
 
     gClient = sp<SurfaceComposerClient>::make();
     // Hidden until there is a picture: Recovery's logo stays until then.
@@ -174,71 +200,102 @@ bool open(int rotation) {
         std::fill(row, row + b.width, 0xff000000u);
     }
     ANativeWindow_unlockAndPost(gRootSurface.get());
-    makePointer();
-    ALOGI("screen %dx%d, turned by %d", gSize.width, gSize.height, gRotation);
+    for (int i = 0; i < D_MAXL; i++) {
+        gLayers[i].picture = child("HarmonyOS layer", ISurfaceComposerClient::eFXSurfaceBufferState,
+                                   i + 1);
+        gLayers[i].colour = child("HarmonyOS colour", ISurfaceComposerClient::eFXSurfaceEffect,
+                                  i + 1);
+        if (gLayers[i].picture == nullptr || gLayers[i].colour == nullptr) return false;
+    }
+    ALOGI("screen %dx%d %d Hz, turned by %d", gSize.width, gSize.height, gSize.hz,
+          gViewport.quarters * 90);
     return true;
-}
-
-void keepShape(bool keep) {
-    if (keep == gKeepShape) return;
-    gKeepShape = keep;
-    gWidth = gHeight = 0;  // the next picture gets a layer in its new place
 }
 
 const Mode& size() {
     return gSize;
 }
 
-void draw(const uint32_t* pixels, int width, int height, int stride, Box dirty) {
-    if (width != gWidth || height != gHeight) {
-        if (!makePicture(width, height)) return;
-        dirty = {0, 0, width, height};
-    }
-    if (dirty.empty()) return;
-    ARect r{dirty.left, dirty.top, dirty.right, dirty.bottom};
-    ANativeWindow_Buffer b;
-    // It enlarges the part to what this buffer lacks of the last ones.
-    if (ANativeWindow_lock(gPictureSurface.get(), &b, &r) != 0) return;
-    const Box part = Box{r.left, r.top, r.right, r.bottom}.within(std::min(width, b.width),
-                                                                  std::min(height, b.height));
-    for (int y = part.top; y < part.bottom; y++) {
-        const uint32_t* __restrict from = pixels + size_t(y) * stride;
-        uint32_t* __restrict to = static_cast<uint32_t*>(b.bits) + size_t(y) * b.stride;
-        // Windows has blue in the lowest byte, the buffer red.
-        for (int x = part.left; x < part.right; x++) {
-            const uint32_t p = from[x];
-            to[x] = 0xff000000u | (p & 0xff00u) | ((p >> 16) & 0xffu) | ((p & 0xffu) << 16);
-        }
-    }
-    ANativeWindow_unlockAndPost(gPictureSurface.get());
-}
-
-void pointer(bool shown, int x, int y, int width, int height) {
-    if (gPointer == nullptr || width <= 0 || height <= 0) return;
+void show(const DMsg& m, Buffers& buffers, std::function<void()> done) {
+    struct Flight {
+        Buffers* buffers;
+        std::vector<u64> old;
+        std::function<void()> done;
+    };
+    std::lock_guard lock(gLock);
+    Flight* f = new Flight{&buffers, {}, std::move(done)};
     Transaction t;
-    if (shown) {
-        const Fit f = fitted(width, height);
-        const float larger = std::max(1.f, std::min(gSize.width, gSize.height) / 540.f);
-        place(t, gPointer, f.left + x * f.scaleX, f.top + y * f.scaleY, larger, larger);
-        t.show(gPointer);
-    } else {
-        t.hide(gPointer);
+    const int n = int(std::min<u32>(m.n, D_MAXL));
+    for (int i = 0; i < D_MAXL; i++) {
+        Layer& layer = gLayers[i];
+        const u64 old = layer.ino;
+        if (i < n && put(t, layer, m.l[i], buffers)) {
+            layer.shown = true;
+        } else if (layer.shown) {
+            t.hide(layer.picture).hide(layer.colour);
+            layer.shown = false;
+            layer.ino = 0;
+        } else {
+            continue;
+        }
+        if (old) f->old.push_back(old);
     }
+    if (!gVisible) {
+        t.show(gRoot);
+        gVisible = true;
+    }
+    if (const int64_t at = nextSlot()) t.setDesiredPresentTime(at);
+    t.addTransactionCompletedCallback(
+            [](void* context, nsecs_t, const sp<Fence>&,
+               const std::vector<SurfaceControlStats>& stats) {
+                Flight* flight = static_cast<Flight*>(context);
+                for (const SurfaceControlStats& s : stats) {
+                    if (s.previousReleaseFence != nullptr) s.previousReleaseFence->wait(100);
+                }
+                for (u64 ino : flight->old) flight->buffers->drop(ino);
+                flight->done();
+                delete flight;
+            },
+            f);
     t.apply();
 }
 
-void toPicture(float u, float v, int width, int height, int* x, int* y) {
-    float a = u, b = v;
-    switch (gRotation) {
-    case 90: a = v, b = 1 - u; break;
-    case 180: a = 1 - u, b = 1 - v; break;
-    case 270: a = 1 - v, b = u; break;
+void forget(Buffers& buffers) {
+    std::lock_guard lock(gLock);
+    for (Layer& layer : gLayers) {
+        // SurfaceFlinger has its own hold on the buffer, so the picture stays.
+        if (layer.ino) buffers.drop(layer.ino);
+        layer.ino = 0;
     }
-    if (width <= 0 || height <= 0) {
-        *x = *y = 0;
-        return;
-    }
-    hosnext::toPicture(fitted(width, height), a, b, width, height, panel().width, panel().height, x, y);
+}
+
+void beats(std::function<void(int64_t)> beat) {
+    std::thread([beat = std::move(beat)] {
+        setpriority(PRIO_PROCESS, 0, -8);  // the picture waits for this
+        DisplayEventReceiver events;
+        if (events.initCheck() != NO_ERROR || events.setVsyncRate(1) != NO_ERROR) {
+            ALOGE("no vsync from SurfaceFlinger");
+            _exit(1);
+        }
+        pollfd fd{events.getFd(), POLLIN, 0};
+        for (;;) {
+            if (poll(&fd, 1, -1) <= 0) continue;
+            DisplayEventReceiver::Event event[8];
+            for (ssize_t n; (n = events.getEvents(event, 8)) > 0;) {
+                for (ssize_t i = 0; i < n; i++) {
+                    if (event[i].header.type != DisplayEventType::DISPLAY_EVENT_VSYNC) continue;
+                    const int64_t t = event[i].header.timestamp;
+                    {
+                        std::lock_guard lock(gLock);
+                        const int64_t length = t - gBeatAt;
+                        if (length > 4000000 && length < 45000000) gBeatLength = length;
+                        gBeatAt = t;
+                    }
+                    beat(t);
+                }
+            }
+        }
+    }).detach();
 }
 
 void power(bool on) {
