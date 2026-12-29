@@ -1,335 +1,250 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// hosnext-setup: downloads Windows 11 from Microsoft and installs it with pntsetup, or installs
-// Windows 10 Mobile (-target mobile) from the file the user has put into the download folder.
-#include <fcntl.h>
+// SPDX-License-Identifier: AGPL-3.0-only
+// hosnext-setup: installs HarmonyOS from HUAWEI's own update package, and upgrades, resets and
+// erases it. From Droidmony's Installer.kt.
+//
+//   hosnext-setup install phone|pc [--file ZIP]
+//   hosnext-setup upgrade|reset|erase phone|pc
+#include <grp.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <vector>
 
+#include "chip.h"
 #include "download.h"
-#include "images.h"
-#include "mobile.h"
+#include "overlay.h"
+#include "package.h"
+#include "systems.h"
+#include "util.h"
 
-namespace fs = std::filesystem;
+int imageMain(int argc, char** argv);  // image.cpp
 
-volatile sig_atomic_t g_stop = 0;
-
+namespace hosnext {
 namespace {
 
-volatile sig_atomic_t g_child = 0;
-std::string g_log;
+constexpr uid_t kUid = 2900;
+constexpr gid_t kInetGid = 3003;
 
-void on_term(int) {
+// Tests run on another computer, without root and with folders of their own.
+const char* setting(const char* name, const char* fallback) {
+#ifdef HOSNEXT_TEST
+    if (const char* v = std::getenv(name)) return v;
+#else
+    (void)name;
+#endif
+    return fallback;
+}
+
+std::string dataDir() { return setting("HOSNEXT_DATA", "/data/hosnext"); }
+std::string mshBin() { return setting("HOSNEXT_MSH_BIN", "/system_ext/etc/hosnext/msh.bin"); }
+
+void onTerm(int) {
     g_stop = 1;
     if (g_child > 0) kill(g_child, SIGTERM);
 }
 
-void say(const std::string& line) {
-    std::printf("%s\n", line.c_str());
-    std::fflush(stdout);
-}
-
-[[noreturn]] void die(const std::string& why) {
-    say("error " + (g_stop ? std::string("stopped") : why));
-    std::exit(1);
-}
-
-void note(const std::string& line) {
-    if (FILE* f = std::fopen(g_log.c_str(), "a")) {
-        std::fprintf(f, "%s\n", line.c_str());
-        std::fclose(f);
+// Makes the folders, and goes on as HarmonyOS' user.
+void settle() {
+    const std::string d = dataDir();
+    for (const std::string& f : {d, d + "/download", d + "/tmp"}) {
+        makeDirs(f);
+        if (getuid() == 0 && lchown(f.c_str(), kUid, kUid) != 0) die("cannot give away " + f);
     }
+    if (getuid() != 0) return;
+    const gid_t groups[] = {kInetGid};
+    if (setgroups(1, groups) != 0 || setgid(kUid) != 0 || setuid(kUid) != 0) die("cannot drop root");
 }
 
-bool present(const fs::path& p) {
-    std::error_code ec;
-    return fs::exists(fs::symlink_status(p, ec));
-}
-
-bool is_dir(const fs::path& p) {
-    std::error_code ec;
-    return fs::is_directory(fs::symlink_status(p, ec));
-}
-
-bool move(const fs::path& from, const fs::path& to) {
-    return std::rename(from.c_str(), to.c_str()) == 0;
-}
-
-void remove_tree(const fs::path& p) {
-    std::error_code ec;
-    fs::remove_all(p, ec);
-    if (ec) die("cannot delete " + p.string() + ": " + ec.message());
-}
-
-bool installed(const fs::path& root) {
-    return present(root / "Windows/System32/ntdll.dll");
-}
-
-// Moves what is in from into to. Nothing is overwritten: a taken name gets " (old)".
-bool carry(const fs::path& from, const fs::path& to) {
-    std::error_code ec;
-    fs::create_directories(to, ec);
-    if (ec) return false;
-    std::vector<fs::path> entries;
-    for (fs::directory_iterator it(from, ec), end; !ec && it != end; it.increment(ec)) entries.push_back(it->path());
-    if (ec) return false;
-    for (const fs::path& f : entries) {
-        fs::path there = to / f.filename();
-        if (is_dir(f) && is_dir(there)) {
-            if (!carry(f, there)) return false;
-            continue;
+// The files of one image, taken out by a second process while the next one already comes in.
+class Unpacker {
+public:
+    void start(const std::string& image, const std::string& name, const std::string& root) {
+        finish();
+        const bool system = name == "system";
+        const std::string from = system ? "system" : "", as = system ? "" : "/" + name;
+        const pid_t pid = fork();
+        if (pid < 0) die("cannot start a process");
+        if (pid == 0) {
+            signal(SIGTERM, SIG_DFL);
+            dup2(2, 1);  // what it prints is for the log, not for the protocol
+            std::string skip = "/sys_prod/variant/region_comm/china/ai_model/llm";
+            std::string args[] = {"image", image, from, as, root, skip};
+            char* argv[6];
+            for (int i = 0; i < 6; i++) argv[i] = args[i].data();
+            const int status = imageMain(6, argv);
+            std::fflush(stdout);
+            _exit(status);
         }
-        while (present(there)) there = to / (there.stem().string() + " (old)" + there.extension().string());
-        if (!move(f, there)) return false;
+        g_child = pid;
+        mImage = image;
+        mName = name;
     }
-    return true;
-}
 
-// Brings the user's files over from rootfs.old and deletes it. It stays if anything cannot be moved.
-bool tidy(const fs::path& dir) {
-    const fs::path root = dir / "rootfs", old = dir / "rootfs.old";
-    if (!present(old)) return true;
-    if (!present(root)) return move(old, root);
-    if (!installed(root)) return false;
-    for (const char* name : {"Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"}) {
-        const fs::path from = old / "Users/user" / name;
-        if (present(from) && !carry(from, root / "Users/user" / name)) return false;
-    }
-    remove_tree(old);
-    return true;
-}
-
-// Runs a program; each line of its output goes to line(). Its stderr goes to the log.
-template <class F>
-bool run(const std::vector<std::string>& args, F line) {
-    std::vector<char*> argv;
-    for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-    argv.push_back(nullptr);
-    int fds[2];
-    if (pipe(fds) != 0) return false;
-    const pid_t pid = fork();
-    if (pid < 0) return false;
-    if (pid == 0) {
-        signal(SIGTERM, SIG_DFL);
-        dup2(fds[1], 1);
-        const int log = open(g_log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
-        if (log >= 0) dup2(log, 2);
-        close(fds[0]);
-        close(fds[1]);
-        execv(argv[0], argv.data());
-        std::fprintf(stderr, "cannot run %s: %s\n", argv[0], std::strerror(errno));
-        _exit(127);
-    }
-    g_child = pid;
-    if (g_stop) kill(pid, SIGTERM);
-    close(fds[1]);
-    std::string pending;
-    char buf[4096];
-    while (true) {
-        const ssize_t r = read(fds[0], buf, sizeof buf);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) break;
-        pending.append(buf, static_cast<size_t>(r));
-        for (size_t nl; (nl = pending.find('\n')) != std::string::npos; pending.erase(0, nl + 1)) line(pending.substr(0, nl));
-    }
-    close(fds[0]);
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
-    g_child = 0;
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
-}
-
-// The same edition as the PocketNT app takes: Professional, Client, ARM64.
-std::string edition(const std::string& tool, const std::string& esd) {
-    std::string found, why = "the image has no Windows Pro for ARM64";
-    const bool ok = run({tool, "list", esd}, [&](const std::string& l) {
-        if (l.rfind("error ", 0) == 0) why = l.substr(6);
-        std::vector<std::string> f;  // index, id, name, language, architecture, build, type
-        for (size_t a = 0; a <= l.size();) {
-            size_t b = l.find('\t', a);
-            if (b == std::string::npos) b = l.size();
-            f.push_back(l.substr(a, b - a));
-            a = b + 1;
+    void finish() {
+        if (g_child <= 0) return;
+        int status = 0;
+        while (waitpid(g_child, &status, 0) < 0 && errno == EINTR) {
         }
-        if (found.empty() && f.size() >= 7 && f[1] == "Professional" && f[6] == "Client" && f[4] == "12") found = f[0];
-    });
-    if (!ok || found.empty()) die(why);
-    return found;
+        g_child = 0;
+        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+            die(mName + ": cannot be unpacked, see tmp/setup.log");
+        unlink(mImage.c_str());
+    }
+
+private:
+    std::string mImage, mName;
+};
+
+bool knows(const System& s, const std::string& models) {
+    const std::string list = std::string(";") + s.models + ";";
+    for (size_t a = 0; a <= models.size();) {
+        size_t b = models.find(';', a);
+        if (b == std::string::npos) b = models.size();
+        if (b > a && list.find(";" + models.substr(a, b - a) + ";") != std::string::npos) return true;
+        a = b + 1;
+    }
+    return false;
 }
 
-// HosNextGSI's own Windows files, as updatePrograms() in PocketNT's Kernel.java places them.
-void programs(const fs::path& root) {
-    const char* env = std::getenv("HOSNEXT_GUEST");
-    const fs::path guest = env ? env : "/system_ext/etc/hosnext/guest";
-    const char* const ours[][2] = {
-        {"pntshell.exe", "System32/pntshell.exe"},     {"pntd3d.dll", "System32/pntd3d.dll"},
-        {"pntaudio.dll", "System32/pntaudio.dll"},     {"pntd3d64.dll", "System32/pntd3d64.dll"},
-        {"pntaudio64.dll", "System32/pntaudio64.dll"}, {"pntshell.exe", "SysWOW64/pntshell.exe"},
-        {"pntd3d32.dll", "SysWOW64/pntd3d.dll"},       {"pntaudio32.dll", "SysWOW64/pntaudio.dll"},
-        {"pntsxs.dll", "System32/pntsxs.dll"},         {"pntsxs64.dll", "System32/pntsxs64.dll"},
-        {"pntsxs32.dll", "SysWOW64/pntsxs.dll"}};
-    for (const auto& one : ours) {
-        const fs::path from = guest / one[0], to = root / "Windows" / one[1];
-        if (!is_dir(to.parent_path())) continue;
-        std::error_code ec;
-        fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
-        if (ec) note("not installed: " + from.string() + ": " + ec.message());
-    }
-}
+void install(const System& s, const std::string& zip) {
+    const std::string c = dataDir() + "/" + s.kind, fresh = c + ".new", root = fresh + "/root";
+    if (isFile(c + "/installed")) die(std::string(s.name) + " is installed already");
+    // what a cut-off installation or erasing has left
+    wipe(fresh);
+    wipe(c + ".gone");
+    wipe(c);
 
-// Windows 10 Mobile. WinDroid's unpacker does the work, and goes on where it was interrupted. What
-// is installed already is brought to the state of the pack, and keeps what is the user's.
-int mobile(const fs::path& base, const std::string& bin) {
-    std::error_code ec;
-    const fs::path given = base / "download" / kPackName, pack = base / "mobile.w10p";
-    if (present(given)) {
-        if (!fs::is_regular_file(fs::symlink_status(given, ec))) die(std::string(kPackName) + " is not a file");
-        if (access(given.c_str(), R_OK) != 0) die("cannot read " + given.string());
-        if (!whole_pack(given)) die(std::string(kPackName) + " is not complete, or is not an image of Windows 10 Mobile");
-        // Its place for each start until the first one is over (rootdir/hosnext-boot.sh).
-        if (!move(given, pack)) die("cannot rename " + given.string());
-    }
-    if (!present(pack)) die(std::string("there is no ") + kPackName + " in " + (base / "download").string());
-    remove_tree(base / "mobile.erased");  // what an erasing that was cut off has left
+    std::unique_ptr<Source> source;
+    if (zip.empty()) source = netSource(s.url);
+    else source = fileSource(zip.find('/') == std::string::npos ? dataDir() + "/download/" + zip : zip);
+    say("verify package");
+    const Pack pack = look(*source);
+    if (!knows(s, pack.models))
+        die("this package is for " + pack.models + ", not for " + s.machine);
+    say("need " + std::to_string(s.room));
+    struct statvfs v{};
+    const uint64_t room = strtoull(setting("HOSNEXT_ROOM", "0"), nullptr, 10);
+    if (statvfs(dataDir().c_str(), &v) != 0 ||
+        static_cast<uint64_t>(v.f_bavail) * v.f_frsize < (room ? room : s.room))
+        die("not enough free space");
+
+    g_unfinished = fresh;
+    makeDirs(root);
+    Unpacker images;
+    if (!zip.empty()) say("step unpack");
+    auto last = std::chrono::steady_clock::time_point{};
+    unpack(*source, pack, fresh,
+           [&](uint64_t n) {
+               const auto now = std::chrono::steady_clock::now();
+               if (n < pack.packed && now - last < std::chrono::milliseconds(250)) return;
+               last = now;
+               // from the server it is downloaded and unpacked in one go
+               say((zip.empty() ? "download " : "progress ") + std::to_string(n) + " " +
+                   std::to_string(pack.packed));
+           },
+           [&](const std::string& name, const std::string& file) {
+               if (name.rfind("updater", 0) == 0) {
+                   makeDirs(fresh + "/recovery");
+                   ramdisk(file, fresh + "/recovery");
+                   unlink(file.c_str());
+               } else {
+                   images.start(file, name, root);
+               }
+           });
     say("step unpack");
-    std::string why = "unpacking failed, see tmp/setup.log";
-    // "p done total work stage": how much there is to do shows only after everything was looked at.
-    const bool ok = run({bin + "/mobile/w10m-pack", "unpack", pack.string(), (base / "mobile").string(), "--update", "--progress"},
-                        [&](const std::string& l) {
-        unsigned long long n = 0, total = 0;
-        char work[32] = "", stage[32] = "";
-        if (std::sscanf(l.c_str(), "p %llu %llu %31s %31s", &n, &total, work, stage) == 4) {
-            if (std::strcmp(stage, "checking") != 0 && total) say("progress " + std::to_string(n) + " " + std::to_string(total));
-        } else if (l.rfind("e ", 0) == 0) {
-            why = l.substr(2);
-        } else {
-            note(l);
-        }
-    });
-    if (!ok || g_stop) die(why);
-    if (!installed(base / "mobile/c")) die("the new Windows has no ntdll.dll");
+    images.finish();
+
+    say("step adapt");
+    const Archive& mine = archive(mshBin());
+    adjust(fresh, s.kind, mine);
+    makeDirs(fresh + "/recovery");
+    lay(mine, "recovery", fresh + "/recovery");
+    provision(root + "/dev/msh_tee");
+    if (g_stop) die("stopped");
+
+    signal(SIGTERM, SIG_IGN);
+    say("step finish");
+    if (!isFile(root + "/system/bin/init")) die("the new HarmonyOS has no init");
+    putFile(fresh + "/msh.sha256", sha256(readFile(mshBin())) + "\n", false);
+    moveFile(fresh, c);
+    g_unfinished.clear();
+    putFile(c + "/installed", std::string(s.version) + "\n", false);
+}
+
+void upgrade(const System& s) {
+    const std::string c = dataDir() + "/" + s.kind;
+    if (!isFile(c + "/installed")) die(std::string(s.name) + " is not installed");
+    const std::string sum = sha256(readFile(mshBin())) + "\n";
+    if (isFile(c + "/msh.sha256") && readFile(c + "/msh.sha256") == sum) return;
+    say("step adapt");
+    const Archive& mine = archive(mshBin());
+    overlay(c, s.kind, mine, false);
+    if (isDir(c + "/recovery")) lay(mine, "recovery", c + "/recovery");
+    putFile(c + "/msh.sha256", sum, false);
+}
+
+// What HarmonyOS' own factory reset empties: the user's data, and that developer options are on.
+// The security chip stays.
+void reset(const System& s) {
+    const std::string root = dataDir() + "/" + s.kind + "/root";
+    if (!isDir(root)) die(std::string(s.name) + " is not installed");
+    const std::string data = root + "/data", old = root + "/.wipe";
+    wipe(old);
+    if (isDir(data)) moveFile(data, old);
+    makeDirs(data);
+    if (!isLink(root + "/.fake") && !isLink(root + "/.fake/proc") && !isLink(root + "/.fake/proc/dsmm"))
+        unlink((root + "/.fake/proc/dsmm/developer").c_str());
+    wipe(old);
+}
+
+void erase(const System& s) {
+    const std::string c = dataDir() + "/" + s.kind, gone = c + ".gone";
+    wipe(c + ".new");
+    wipe(gone);
+    // renamed first, so that a cut-off erasing leaves nothing that looks installed
+    if (isDir(c)) moveFile(c, gone);
+    wipe(gone);
+}
+
+int run(int argc, char** argv) {
+    umask(022);
+    struct sigaction term{};
+    term.sa_handler = onTerm;
+    sigaction(SIGTERM, &term, nullptr);
+    signal(SIGPIPE, SIG_IGN);
+
+    const std::string usage = "usage: hosnext-setup install|upgrade|reset|erase phone|pc [--file ZIP]";
+    if (argc < 3) die(usage);
+    const std::string command = argv[1];
+    const System* s = systemOf(argv[2]);
+    std::string zip;
+    if (argc == 5 && command == "install" && !strcmp(argv[3], "--file")) zip = argv[4];
+    else if (argc != 3) die(usage);
+    if (!s) die(usage);
+    settle();
+    // What goes wrong inside an image is written here.
+    if (command == "install" && !std::freopen((dataDir() + "/tmp/setup.log").c_str(), "a", stderr))
+        die("cannot write the log");
+
+    if (command == "install") install(*s, zip);
+    else if (command == "upgrade") upgrade(*s);
+    else if (command == "reset") reset(*s);
+    else if (command == "erase") erase(*s);
+    else die(usage);
     say("done");
     return 0;
 }
 
 }  // namespace
+}  // namespace hosnext
 
 int main(int argc, char** argv) {
-    std::string dir, bin, target, url, sha;
-    uint64_t size = 0;
-    bool only = false;
-    for (int i = 1; i < argc; ++i) {
-        const std::string a = argv[i];
-        if (a == "-download-only") {
-            only = true;
-            continue;
-        }
-        if (i + 1 >= argc) die("missing value for " + a);
-        const std::string v = argv[++i];
-        if (a == "-dir") dir = v;
-        else if (a == "-bin") bin = v;
-        else if (a == "-target") target = v;
-        else if (a == "-url") url = v;
-        else if (a == "-sha256") sha = v;  // tests only, with -url
-        else if (a == "-size") size = std::strtoull(v.c_str(), nullptr, 10);
-        else die("unknown option " + a);
-    }
-    const Image* image = nullptr;
-    for (const Image& i : kImages)
-        if (target == i.key) image = &i;
-    const bool phone = target == "mobile";
-    if (dir.empty() || bin.empty() || (!image && !phone)) die("usage: hosnext-setup -dir DIR -bin BIN -target LANG|mobile [-url URL] [-download-only]");
-    if (url.empty() && image) {
-        if (!sha.empty() || size) die("-sha256 and -size need -url");
-        url = image->url;
-    }
-    // Another URL for the same file is still checked against the table, unless a test says otherwise.
-    if (sha.empty() && image) {
-        sha = image->sha256;
-        size = image->size;
-    }
-
-    struct sigaction term{};
-    term.sa_handler = on_term;
-    sigaction(SIGTERM, &term, nullptr);
-    signal(SIGPIPE, SIG_IGN);
-
-    const fs::path base = dir, root = base / "rootfs", fresh = base / "rootfs.new", old = base / "rootfs.old";
-    std::error_code ec;
-    for (const char* d : {"download", "tmp"}) {
-        fs::create_directories(base / d, ec);
-        if (ec) die("cannot make " + (base / d).string() + ": " + ec.message());
-    }
-    g_log = (base / "tmp/setup.log").string();
-    if (phone) return mobile(base, bin);
-    if (!present(root) && present(old) && !move(old, root)) die("cannot restore the old Windows");
-
-    const std::string esd = (base / "download" / (target + ".esd")).string(), part = esd + ".part";
-    const bool reused = present(esd);
-    uint64_t have = 0;
-    if (const auto n = fs::file_size(reused ? esd : part, ec); !ec) have = n;
-    const uint64_t need = (size > have ? size - have : 0) + (only ? 0 : 7ULL << 30);
-    say("need " + std::to_string(need));
-    struct statvfs vfs{};
-    if (statvfs(dir.c_str(), &vfs) == 0 && static_cast<uint64_t>(vfs.f_bavail) * vfs.f_frsize < need) die("not enough free space");
-
-    std::string error;
-    if (!reused && !download(url, part, size, error)) die(error);
-    say("verify " + target + ".esd");
-    const std::string file = reused ? esd : part;
-    const std::string got = sha256_file(file);
-    if (got.empty()) die("cannot read " + file);
-    if (got != sha) {
-        fs::remove(file, ec);
-        die("the image is damaged (SHA-256 differs); it was deleted");
-    }
-    if (!reused && !move(part, esd)) die("cannot rename " + part);
-    if (only) {
-        say("done");
-        return 0;
-    }
-
-    // Files an earlier run could not carry over must not be lost to this one.
-    if (!tidy(base)) die("cannot carry over the files in rootfs.old");
-    say("step unpack");
-    remove_tree(fresh);
-    const std::string tool = bin + "/pntsetup";
-    const std::string index = edition(tool, esd);
-    std::string why = "unpacking failed, see tmp/setup.log";
-    unsigned long long total = 0;
-    const bool ok = run({tool, "install", esd, index, fresh.string(), "--edge"}, [&](const std::string& l) {
-        unsigned long long n = 0;
-        if (std::sscanf(l.c_str(), "total %llu", &n) == 1) total = n;
-        else if (std::sscanf(l.c_str(), "done %llu", &n) == 1) say("progress " + std::to_string(n) + " " + std::to_string(total));
-        else if (l.rfind("error ", 0) == 0) why = l.substr(6);
-    });
-    if (!ok || g_stop) {
-        fs::remove_all(fresh, ec);
-        die(why);
-    }
-    say("step programs");
-    programs(fresh);
-    if (g_stop) die("stopped");
-
-    signal(SIGTERM, SIG_IGN);
-    say("step finish");
-    if (!installed(fresh)) die("the new Windows has no ntdll.dll");
-    if (present(root) && !move(root, old)) die("cannot move the old Windows away");
-    if (!move(fresh, root)) {
-        if (present(old)) move(old, root);
-        die("cannot put the new Windows in place");
-    }
-    if (!tidy(base)) note("some files stay in rootfs.old");
-    if (!std::getenv("HOSNEXT_KEEP_IMAGE")) fs::remove(esd, ec);
-    say("done");
-    return 0;
+    return hosnext::run(argc, argv);
 }

@@ -3,16 +3,26 @@ cc_binary {
     name: "hosnext-setup",
     system_ext_specific: true,
     compile_multilib: "64",
-    relative_install_path: "hosnext",
     srcs: [
+        "chip.cpp",
         "download.cpp",
+        "image.cpp",
+        "library.cpp",
         "main.cpp",
+        "overlay.cpp",
+        "package.cpp",
+        "util.cpp",
     ],
     cpp_std: "c++20",
     cflags: [
         "-Wall",
         "-Wextra",
         "-Werror",
+        "-Wno-deprecated-declarations",
     ],
-    shared_libs: ["libcrypto"],
+    shared_libs: [
+        "libcrypto",
+        "libssl",
+        "libz",
+    ],
 }
