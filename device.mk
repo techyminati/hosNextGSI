@@ -17,8 +17,11 @@ PRODUCT_PACKAGES += \
     hosnext-wifi \
     hosnext-setup
 
-# HarmonyOS on the phone's own screen, with its touches and buttons (display/).
-PRODUCT_PACKAGES += hosnext-display
+# HarmonyOS on the phone's own screen, with its touches and buttons (display/), and what its
+# graphics driver has to know about the phone's (gpu/).
+PRODUCT_PACKAGES += \
+    hosnext-display \
+    hosnext-gpu
 
 # Sound without the framework (audio/): what audioserver waits for.
 PRODUCT_PACKAGES += hosnext-audio-services

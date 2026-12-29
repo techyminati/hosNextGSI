@@ -87,8 +87,11 @@ session() {
         sleep 0.1
     done
 
+    # What its graphics driver has to know about Android's; nothing on most GPUs.
+    gpu=$($E/bin/hosnext-gpu 2>/dev/null)
+
     # HarmonyOS itself. Its status is the session's: 43 switched off, 42 restart wanted.
-    env -i PATH=/system/bin:/bin $E/bin/hosnext/msh 1$C/root /system/bin/init /bin/init \
+    env -i PATH=/system/bin:/bin $gpu $E/bin/hosnext/msh 1$C/root /system/bin/init /bin/init \
         --second-stage 0 >>$C/run/init.log 2>&1
 }
 
