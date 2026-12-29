@@ -9,7 +9,7 @@ namespace {
 
 float gScale = 1;
 Fonts gFonts;
-std::string gRegular, gSemiBold, gLight;  // the font files, which tiny_ttf reads in place
+std::string gRegular, gSemiBold, gBold;  // the font files, which tiny_ttf reads in place
 
 lv_font_t* font(const std::string& data, float points) {
     lv_font_t* f = lv_tiny_ttf_create_data(data.data(), data.size(), pt(points));
@@ -94,14 +94,14 @@ bool init(int width, int height, const char* fontDir) {
     // A screen that is not tall, a tablet's, goes by its height.
     if (height / gScale < 720) gScale = height / 720.0f;
     const std::string dir = fontDir;
-    if (!android::base::ReadFileToString(dir + "/Selawik-Regular.ttf", &gRegular) ||
-        !android::base::ReadFileToString(dir + "/Selawik-Semibold.ttf", &gSemiBold) ||
-        !android::base::ReadFileToString(dir + "/Selawik-Light.ttf", &gLight)) {
+    if (!android::base::ReadFileToString(dir + "/Inter-Regular.ttf", &gRegular) ||
+        !android::base::ReadFileToString(dir + "/Inter-SemiBold.ttf", &gSemiBold) ||
+        !android::base::ReadFileToString(dir + "/Inter-Bold.ttf", &gBold)) {
         ALOGE("no fonts in %s", fontDir);
         return false;
     }
     lv_display_set_dpi(lv_display_get_default(), static_cast<int>(160 * gScale));
-    gFonts = {font(gLight, 84),    font(gLight, 44),   font(gLight, 28), font(gRegular, 17),
+    gFonts = {font(gBold, 84),    font(gBold, 44),   font(gBold, 28), font(gRegular, 17),
               font(gSemiBold, 17), font(gRegular, 14), font(gRegular, 23)};
     return gFonts.largeTitle && gFonts.key;
 }
