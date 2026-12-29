@@ -1,7 +1,8 @@
 // Window hooks: SetWindowsHookEx, the chains, and calling them. A hook is called on the thread
 // the thing happens to, through user32's dispatchers, which also build the CWPSTRUCTs.
 //
-// Hooks are only called on threads of the process that set them; no DLL is carried into other programs. The low-level ones (WH_KEYBOARD_LL, WH_MOUSE_LL) are accepted and not called.
+// Hooks are only called on threads of the process that set them; no DLL is carried into other programs.
+// WH_KEYBOARD_LL is dispatched on the thread that installed it; WH_MOUSE_LL is accepted and not called.
 #include <algorithm>
 #include <cstring>
 
@@ -252,6 +253,7 @@ u64 add_hook(Call& c, i32 type, u64 proc, u32 tid, bool ansi) {
     W32Thread& t = w32(c);
     WindowHooks& all = hooks();
     all.v.push_back(WindowHook{all.next++, t.tid, tid, static_cast<u32>(current_pid()), type, ansi, proc});
+    if (type == WH_KEYBOARD_LL) std::memcpy(queue_of(t.tid).keys, input_state().keys, sizeof(queue_of(t.tid).keys));
     changed();
     PN_TRACE("    hook %d for thread %u", type, tid);
     return handle_of(all.v.back().id);
@@ -326,6 +328,46 @@ NTSYS(NtUserCallMsgFilter) { return call_message_filter(c, c.arg32(1), c.arg(0))
 
 bool call_message_filter(Call& c, u32 code, u64 msg) {
     return call_hooks(c, WH_SYSMSGFILTER, code, 0, msg) || call_hooks(c, WH_MSGFILTER, code, 0, msg);
+}
+
+u32 ll_key_hook_owner() {
+    if (!session_has(SLOT_WINDOW_HOOKS)) return 0;
+    const auto& v = hooks().v;
+    for (size_t i = v.size(); i--;) {
+        if (v[i].type != WH_KEYBOARD_LL) continue;
+        if (Queue* q = find_queue(v[i].owner); q && !hung(*q)) return v[i].owner;
+    }
+    return 0;
+}
+
+bool has_ll_key_hook() { return ll_key_hook_owner() != 0; }
+
+u64 call_ll_key_hooks(Call& c, const LlKey& k) {
+    W32Thread& t = w32(c);
+    if (t.ll_key_depth >= 4) return 0;
+    update_hooks(t);
+    if (!hooked(c, WH_KEYBOARD_LL)) return 0;
+    Queue& q = queue_of(t.tid);
+    set_key(q.keys, static_cast<u8>(k.vk), !(k.flags & 0x80));
+    HeapBlock kb(g_wow ? 20 : 24);
+    *gp<u32>(kb.p + 0x00) = k.vk;
+    *gp<u32>(kb.p + 0x04) = k.scan;
+    *gp<u32>(kb.p + 0x08) = k.flags;
+    *gp<u32>(kb.p + 0x0C) = k.time;
+    if (g_wow) *gp<u32>(kb.p + 0x10) = static_cast<u32>(k.extra);
+    else *gp<u64>(kb.p + 0x10) = k.extra;
+    ++t.ll_key_depth;
+    u64 r = first_hook(c, WH_KEYBOARD_LL, HookCall{0 /*HC_ACTION*/, k.msg, kb.p});
+    --t.ll_key_depth;
+    return r;
+}
+
+void deliver_ll_keys(Call& c, Queue& q) {
+    while (!q.ll_keys.empty()) {
+        LlKey k = q.ll_keys.front();
+        q.ll_keys.pop_front();
+        if (!call_ll_key_hooks(c, k)) deliver_legacy_key(k);
+    }
 }
 
 }  // namespace pn::win32k

@@ -20,6 +20,7 @@
 #include "../log.hpp"
 #include "../nls.hpp"
 #include "afd.hpp"
+#include "token.hpp"
 
 namespace pn {
 
@@ -262,6 +263,11 @@ NTSTATUS volume_fsctl(Call& c, const std::shared_ptr<File>& f, const Volume& v) 
     switch (c.arg32(5)) {
         case 0x90018: case 0x9001C: case 0x90020: case 0x90028:  // FSCTL_LOCK_, _UNLOCK_, _DISMOUNT_VOLUME, _IS_VOLUME_MOUNTED
             return finish(c, 0);
+        case 0x90078:  // FSCTL_IS_VOLUME_DIRTY: Android looks after the disk. For administrators only.
+            if (effective_token()->limited) return st::ACCESS_DENIED;
+            if (c.arg32(9) < 4) return st::BUFFER_TOO_SMALL;
+            *gp<u32>(c.arg(8)) = 0;
+            return finish(c, 4);
         case 0x900E7:  // FSCTL_CREATE_USN_JOURNAL
             begin(v);
             return Journal(v, O_RDONLY) ? finish(c, 0) : st::ACCESS_DENIED;
@@ -324,8 +330,6 @@ NTSTATUS volume_fsctl(Call& c, const std::shared_ptr<File>& f, const Volume& v) 
     return st::INVALID_DEVICE_REQUEST;
 }
 
-namespace {
-
 // The disk's serial number: any, but the same as long as this Windows is installed. Programs know the computer by it.
 std::string disk_serial() {
     char s[17] = {};
@@ -344,6 +348,8 @@ std::string disk_serial() {
     }
     return "0000000000000001";
 }
+
+namespace {
 
 // What an ATA disk says of itself, 512 bytes; its texts have the two letters of each word the other way round.
 void identify(u8* d, u64 bytes) {

@@ -113,6 +113,12 @@ bool gdi_delete(u64 h) {
     return true;
 }
 
+u32 gdi_count() {
+    Table& t = table();
+    std::lock_guard lk(t.mu);
+    return static_cast<u32>(std::count_if(t.objects.begin(), t.objects.end(), [](const auto& o) { return !o.second->stock; }));
+}
+
 u64 stock_object(int index) {
     Table& t = table();
     return index >= 0 && index < 22 ? t.stock[index] : 0;

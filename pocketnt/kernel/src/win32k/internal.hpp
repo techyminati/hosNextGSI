@@ -45,9 +45,11 @@ constexpr u64 dpiMetrics = 30;
 constexpr u64 argbSystem = 0x11d8;    // COLORREF[31]: GetSysColor
 constexpr u64 ahbrSystem = 0x1258;    // HBRUSH[31]: GetSysColorBrush
 constexpr u64 hbrGray = 0x1350;       // the brush WM_CTLCOLORSCROLLBAR gets by default
+constexpr u64 dwLastInput = 0x1368;   // u32: GetLastInputInfo, which asks nobody
 constexpr u64 dwKeyCache = 0x1b48;    // u32: a thread's copies of the keys count while theirs is the same
 constexpr u64 dwAsyncKeyCache = 0x1b4c;  // u32: the same for GetAsyncKeyState
 constexpr u64 cCaptures = 0x1b50;     // u32: GetCapture asks only if there are any
+constexpr u64 bitsPixel = 0x1b54;     // u16: the screen's; of icons as large user32 takes the one with as many colours
 constexpr u64 dpiSystem = 0x1b56;     // u16
 constexpr u64 dpiSystem2 = 0x1b66;    // u16
 // What scales with the DPI, an entry for each step: the first is the system's, then 96 DPI, 120 and so on to 480.
@@ -90,7 +92,7 @@ constexpr u64 ulClientDelta = 0x28;
 constexpr u64 phkCurrent = 0x30;   // not zero while a hook runs
 constexpr u64 fsHooks = 0x38;      // u32: 1 << (type + 1) for each kind of hook the thread has
 constexpr u64 hookResult = 0x68;   // for WH_CALLWNDPROCRET
-constexpr u64 CallbackWnd = 0x40;  // {HWND, WND*}: the window of the message in flight
+constexpr u64 CallbackWnd = 0x40;  // {HWND, WND*, activation context}: the window of the message in flight
 constexpr u64 dpiContext = 0xe8;   // u32: the thread's own; 0: the process's
 }  // namespace ci
 
@@ -123,9 +125,11 @@ constexpr u64 rcClient = 0x68;
 constexpr u64 lpfnWndProc = 0x78;
 constexpr u64 pcls = 0x80;
 constexpr u64 hrgnUpdate = 0x88;
+constexpr u64 pSBInfo = 0x90;     // scroll.cpp
 constexpr u64 spmenu = 0x98;
 constexpr u64 cbwndExtra = 0xc8;
 constexpr u64 dwUserData = 0xd8;
+constexpr u64 actctx = 0xe0;      // the activation context that its procedure runs in
 constexpr u64 state3 = 0xe8;
 constexpr u64 band = 0xec;        // u32: 1 for ordinary windows
 constexpr u64 cbwndServerExtra = 0xf8;
@@ -173,6 +177,7 @@ struct W32Thread {
     u32 hooks = 0, hooks_seen = 0;  // the kinds there are, as of which version
     u32 hook = 0;                   // the one that runs
     u64 hook_lp = 0;                // what it was called with, if it got a converted copy
+    u8 ll_key_depth = 0;            // nesting inside WH_KEYBOARD_LL callbacks
 };
 
 // The calling thread's win32k state; the thread becomes a GUI thread on its first call.

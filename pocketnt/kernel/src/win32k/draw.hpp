@@ -93,6 +93,8 @@ void blit(Dc& dst, i32 x, i32 y, i32 cx, i32 cy, Dc* src, i32 xs, i32 ys, i32 cx
 void put_frame(Dc& dst, const Rect& to, Bitmap& frame, const Rect& from, bool rgba);
 // The pixels of a DIB: BITMAPINFO (or BITMAPCOREINFO) and bits, all of them or some rows.
 std::shared_ptr<Bitmap> dib_decode(u64 info, u64 bits, u32 usage, i32 rows = -1);
+// An empty DIB section with the format and the colours of another one; null if there is no memory.
+std::shared_ptr<Bitmap> dib_like(const Bitmap& from, i32 width, i32 height);
 // Draws text with the DC's font at a device position (pen at the left of the baseline).
 // Returns the advance.
 i32 draw_text(Dc& d, FontInstance& f, i32 x, i32 baseline, const char16_t* s, size_t n, u32 pixel,

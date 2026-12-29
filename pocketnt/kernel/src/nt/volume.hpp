@@ -20,6 +20,9 @@ NTSTATUS volume_fsctl(Call& c, const std::shared_ptr<File>& f, const Volume& v);
 // FSCTL_READ_FILE_USN_DATA, of any file.
 NTSTATUS file_usn(Call& c, const std::shared_ptr<File>& f);
 
+// Of the disk that Windows is on: 16 digits, the same as long as it is installed.
+std::string disk_serial();
+
 // What happened to a file, for the journal. Costs nothing while no program asked for one.
 enum Reason : u32 { kDataChanged = 0x1, kCreated = 0x100, kDeleted = 0x200, kOldName = 0x1000, kNewName = 0x2000 };
 void journal(const std::string& host, u32 reason);

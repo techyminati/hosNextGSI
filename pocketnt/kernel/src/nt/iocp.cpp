@@ -106,14 +106,6 @@ AsyncState& async() {  // guarded by wait_mutex()
     return s;
 }
 
-bool deadline_of(u64 timeout_ptr, Clock::time_point& out) {
-    if (!timeout_ptr) return false;
-    int64_t t = *gp<int64_t>(timeout_ptr);
-    int64_t rel = t < 0 ? -t : std::max<int64_t>(0, t - static_cast<int64_t>(system_time_100ns()));
-    out = Clock::now() + std::chrono::nanoseconds(rel * 100);
-    return true;
-}
-
 // How many threads a factory should get right now. Called with wait_mutex() held.
 u32 workers_wanted(const WorkerFactory& f) {
     if (f.shutdown || !f.start) return 0;

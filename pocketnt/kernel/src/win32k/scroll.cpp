@@ -1,6 +1,10 @@
 // Scroll bars: their state, the ones in a window's frame, and following the mouse on them.
+#include <cstring>
+
+#include "../log.hpp"
 #include "../syscall.hpp"
 #include "draw.hpp"
+#include "gdi.hpp"
 #include "window.hpp"
 
 namespace pn::win32k {
@@ -62,6 +66,28 @@ void arrow(Painter& p, i32 cx, i32 cy, int dir, u32 px) {  // 0 up, 1 down, 2 le
 }  // namespace
 
 ScrollState& scroll_state(u64 hwnd, u32 bar) { return bars().by_key[hwnd << 2 | (bar & 3)]; }
+
+// What user32 and uxtheme read of a window's own bars, without asking: SBINFO {flags, {min, max, page, pos} across, the same down}
+// on the desktop heap. GetScrollInfo fails for a window that has none.
+void scroll_share(Window* w, bool changed) {
+    u64& at = w->f<u64>(wnd::pSBInfo);
+    if (!at) {
+        at = heap_alloc(0x24);
+        for (u32 b = 0; b < 2; ++b)
+            if (!bars().by_key.count(w->hwnd << 2 | b)) scroll_state(w->hwnd, b).max = 100;
+    } else if (!changed) {
+        return;
+    }
+    u32 flags = 0;
+    for (u32 b = 0; b < 2; ++b) {
+        const ScrollState& s = scroll_state(w->hwnd, b);
+        const i32 v[4] = {s.min, s.max, s.page, s.pos};
+        std::memcpy(gp<void>(at + 4 + 16 * b), v, sizeof v);
+        if (s.disabled) flags |= 3u << 2 * b;
+    }
+    *gp<u32>(at) = flags;
+}
+
 void scroll_forget(u64 hwnd) {
     for (u64 b = 0; b < 3; ++b) bars().by_key.erase(hwnd << 2 | b);
 }
@@ -81,22 +107,24 @@ void draw_scroll_bar(Painter& p, Window* w, u32 bar, const Rect& at) {
     const ScrollState& s = scroll_state(w->hwnd, bar);
     bool v = bar == 1 || (bar == 2 && (w->style() & 1 /*SBS_VERT*/));
     Geometry g = geometry(s, v ? r.height() : r.width());
-    p.fill(r, 0xF0F0F0);
-    u32 ink = g.thumb ? 0x606060 : 0xBFBFBF;
+    const bool dark = bar < 2 && w->dark_bars;
+    p.fill(r, dark ? 0x2B2B2B : 0xF0F0F0);
+    const u32 ink = dark ? (g.thumb ? 0xA0A0A0 : 0x5A5A5A) : g.thumb ? 0x606060 : 0xBFBFBF;
+    const u32 thumb = dark ? (s.tracking ? 0xA0A0A0 : 0x6B6B6B) : s.tracking ? 0x606060 : 0xCDCDCD;
     i32 mx = (r.left + r.right) / 2, my = (r.top + r.bottom) / 2;
     if (v) {
         arrow(p, mx, r.top + dp(kArrow) / 2, 0, ink);
         arrow(p, mx, r.bottom - dp(kArrow) / 2 - 1, 1, ink);
         if (g.thumb) {
             i32 y = r.top + dp(kArrow) + g.thumb_at;
-            p.fill(Rect{r.left + dp(2), y, r.right - dp(2), y + g.thumb}, s.tracking ? 0x606060 : 0xCDCDCD);
+            p.fill(Rect{r.left + dp(2), y, r.right - dp(2), y + g.thumb}, thumb);
         }
     } else {
         arrow(p, r.left + dp(kArrow) / 2, my, 2, ink);
         arrow(p, r.right - dp(kArrow) / 2 - 1, my, 3, ink);
         if (g.thumb) {
             i32 x = r.left + dp(kArrow) + g.thumb_at;
-            p.fill(Rect{x, r.top + dp(2), x + g.thumb, r.bottom - dp(2)}, s.tracking ? 0x606060 : 0xCDCDCD);
+            p.fill(Rect{x, r.top + dp(2), x + g.thumb, r.bottom - dp(2)}, thumb);
         }
     }
 }
@@ -106,6 +134,35 @@ static void redraw(Window* w, u32 bar) {
     if (!really_visible(w)) return;
     Painter p(w, bar < 2);
     draw_scroll_bar(p, w, bar, scroll_bar_rect(w, bar));
+}
+
+void draw_scroll_bars(Window* w) {
+    // A program that has its client area where the bar would be wants none.
+    const Rect all = w->rect();
+    for (u32 bar = 0; bar < 2; ++bar) {
+        const Rect r = scroll_bar_rect(w, bar);
+        if (r.left >= all.left && r.top >= all.top && r.right <= all.right && r.bottom <= all.bottom) redraw(w, bar);
+    }
+}
+
+void match_scroll_bars(Window* w) {
+    // Controls that uxtheme draws may be dark. The name of the theme (SetWindowTheme) stays with uxtheme, so what is painted
+    // beside the bars decides.
+    if (!(w->style() & (WS_VSCROLL | WS_HSCROLL)) || w->frame_ours || !really_visible(w)) return;
+    Painter p(w, false);
+    const Rect in = offset(w->client(), -p.d.top_x, -p.d.top_y);
+    if (!p.d.surface || !p.d.surface->external || in.empty()) return;
+    int dark = 0, seen = 0;
+    for (int i = 1; i < 6; ++i)
+        for (int k = 1; k < 6; ++k) {
+            const i32 x = in.left + in.width() * i / 6, y = in.top + in.height() * k / 6;
+            if (x < 0 || y < 0 || x >= p.d.surface->width || y >= p.d.surface->height) continue;
+            const u32 c = p.d.surface->row(y)[x];
+            ++seen, dark += (c >> 16 & 0xFF) * 3 + (c >> 8 & 0xFF) * 6 + (c & 0xFF) < 800;
+        }
+    if (!seen || w->dark_bars == (dark * 2 > seen)) return;
+    w->dark_bars = !w->dark_bars;
+    draw_scroll_bars(w);
 }
 
 void track_scroll_bar(Call& c, Window* w, u32 bar, i32 x, i32 y) {
@@ -191,6 +248,8 @@ NTSYS(NtUserSetScrollInfo) {
     Window* w = window(c.arg(0));
     if (!si || !w) return 0;
     u32 bar = c.arg32(1), mask = *gp<u32>(si + 4);
+    PN_TRACE("    scroll bar %u: mask %x, %d..%d, page %d, pos %d", bar, mask, *gp<i32>(si + 8), *gp<i32>(si + 12), *gp<i32>(si + 16), *gp<i32>(si + 20));
+    if (bar < 2) scroll_share(w, false);
     ScrollState& s = scroll_state(w->hwnd, bar);
     ScrollState old = s;
     if (mask & 1) {
@@ -205,21 +264,28 @@ NTSYS(NtUserSetScrollInfo) {
         // A bar with nothing to scroll is hidden, unless it is to be shown disabled.
         if (mask & 8 /*SIF_DISABLENOSCROLL*/) {
             s.disabled = !scrolls;
+            scroll_share(w, true);
         } else {
             u32 bit = bar ? WS_VSCROLL : WS_HSCROLL;
             bool shown = (w->style() & bit) != 0;
             s.disabled = false;
+            scroll_share(w, true);
             if (shown != scrolls) {
                 w->style() ^= bit;
-                i32 pos = s.pos;
+                const i32 pos = mask & 0x1000 ? old.pos : s.pos;
                 set_window_pos(c, w, 0, 0, 0, 0, 0, 0x37 /*NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED*/);
                 return static_cast<u64>(static_cast<u32>(pos));
             }
         }
     }
-    i32 pos = s.pos;
-    if (c.arg32(3) && (old.min != s.min || old.max != s.max || old.page != s.page || old.pos != s.pos || old.disabled != s.disabled))
+    if (bar < 2) scroll_share(w, true);
+    const i32 pos = mask & 0x1000 ? old.pos : s.pos;  // SIF_RETURNOLDPOS, from SetScrollPos
+    // uxtheme sets it without drawing first, and then once more.
+    s.stale |= old.min != s.min || old.max != s.max || old.page != s.page || old.pos != s.pos || old.disabled != s.disabled;
+    if (c.arg32(3) && s.stale) {
+        s.stale = false;
         redraw(w, bar);
+    }
     return static_cast<u64>(static_cast<u32>(pos));
 }
 
@@ -261,6 +327,7 @@ NTSYS(NtUserEnableScrollBar) {
     for (u32 b = 0; b < 3; ++b) {
         if (c.arg32(1) != b && !(c.arg32(1) == 3 && b < 2)) continue;
         scroll_state(w->hwnd, b).disabled = c.arg32(2) == 3;
+        if (b < 2) scroll_share(w, true);
         redraw(w, b);
     }
     return 1;

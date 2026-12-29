@@ -142,6 +142,7 @@ std::shared_ptr<T> gdi_get_as(u64 h, GdiType t) {
     return std::static_pointer_cast<T>(o);
 }
 bool gdi_delete(u64 h);
+u32 gdi_count();  // the process's own
 u64 stock_object(int index);
 // A region with its user attributes {flags, complexity, box}. gdi32 creates, sets and measures
 // rectangular regions in the attributes alone; get_region takes in what it changed, and

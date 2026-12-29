@@ -606,7 +606,7 @@ NTSTATUS AddressSpace::map_view(u64& base, u64 size, u32 type, u32 prot, int fd,
             if (type != MEM_IMAGE) lim = 1ull << 32;
         }
         for (int tries = 0;; ++tries) {
-            start = find_free(len, low, lim, 0, false);
+            start = find_free(len, low, lim, 0, section && section->last);
             if (!start && low) start = find_free(len, low = 0, lim = std::max(lim, zero_bits_limit(zero_bits, limit_ - kAllocationGranularity)), 0, false);
             if (!start) return st::NO_MEMORY;
             if (map_at(start, len, host_prot(prot), flags, fd, offset) != MAP_FAILED) break;
@@ -720,10 +720,16 @@ void AddressSpace::mark(u64 start, u64 size, bool clean) {
     cleans_ = clean_.size();
 }
 
-bool AddressSpace::clean(u64 addr) {
-    if (!cleans_) return false;
+AddressSpace::Stopped AddressSpace::stopped(u64 addr) {
     std::lock_guard lk(mu_);
-    return clean_.count(align_down(addr, kPage));
+    const u64 page = align_down(addr, kPage);
+    if (clean_.count(page)) return Stopped::Clean;
+    auto it = regions_.upper_bound(page);
+    if (it == regions_.begin() || (--it)->second.end <= page || it->second.state != MEM_COMMIT || it->second.prot & PAGE_GUARD) return Stopped::Other;
+    const int host = host_prot(it->second.prot);
+    if (!(host & PROT_WRITE) || !(host & PROT_EXEC)) return Stopped::Other;
+    // Once more, so that a write that is stopped for any other reason does not come here for ever.
+    return mprotect(reinterpret_cast<void*>(page), kPage, host) ? Stopped::Other : Stopped::Before;
 }
 
 std::vector<u64> AddressSpace::open_clean(u64 addr, u64 len) {

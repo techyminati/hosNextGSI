@@ -15,7 +15,7 @@ namespace pn {
 
 enum class ObjType : u8 {
     File, Directory, SymbolicLink, Event, Mutant, Semaphore, Timer, Section, Key, Process, Thread,
-    Token, IoCompletion, KeyedEvent, WorkerFactory, Job, Port, WaitCompletionPacket, Graphics, Other
+    Token, IoCompletion, KeyedEvent, WorkerFactory, Job, Port, WaitCompletionPacket, Graphics, Driver, Other
 };
 const char* type_name(ObjType t);
 
@@ -70,10 +70,13 @@ bool async_shared();  // whether a wait packet waits for an object of other proc
 // signal state also bumps the counter and wakes the futex on it.
 void signal_changed(Object& o);  // the same, for other processes as well if they have the object
 struct ObjectWakeup {
-    explicit ObjectWakeup(std::atomic<u32>* seq);
+    explicit ObjectWakeup(std::atomic<u32>* seq, const std::vector<std::shared_ptr<Object>>* objects = nullptr,
+                          Thread* alert = nullptr);
     ~ObjectWakeup();
     ObjectWakeup(const ObjectWakeup&) = delete;
     std::atomic<u32>* seq;
+    const std::vector<std::shared_ptr<Object>>* objects;
+    Thread* alert;
 };
 
 // Events, semaphores and mutants. Their state is here or in the cell; both under wait_mutex().

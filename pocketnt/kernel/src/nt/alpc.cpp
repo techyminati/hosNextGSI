@@ -14,6 +14,7 @@
 #include "accounts.hpp"
 #include "alpc.hpp"
 
+#include <set>
 #include <unistd.h>
 
 #include <algorithm>
@@ -666,14 +667,6 @@ void give(Port* p, Incoming& in, u64 msg, u64 attrs, bool brief) {
     *gp<u32>(attrs + 4) = valid;
 }
 
-bool deadline_of(u64 timeout_ptr, Clock::time_point& out) {
-    if (!timeout_ptr) return false;
-    int64_t t = *gp<int64_t>(timeout_ptr);
-    int64_t rel = t < 0 ? -t : std::max<int64_t>(0, t - static_cast<int64_t>(system_time_100ns()));
-    out = Clock::now() + std::chrono::nanoseconds(rel * 100);
-    return true;
-}
-
 // Waits until ready() (called under both locks) is true. PENDING while it is not.
 template <typename F>
 NTSTATUS wait_until(Call& c, u64 timeout_ptr, bool alertable, F ready) {
@@ -895,8 +888,16 @@ bool wait_for_service(const std::u16string& name) {
     if (!win32k::want_services()) return false;
     if (accounts) wait_for_logon();
     if (port == u"EVENTLOG") win32k::want_event_log();  // not one of those that start by themselves
-    // The services are other processes, which wake nobody here when they create a name.
-    for (int i = 0, late = 0; i < 1000; ++i) {
+    // The services are other processes, which wake nobody here when they create a name. Who was not there after 15 seconds has most likely
+    // ended, and RPC asks four times: only the first one waits that long, or the desktop would come a minute later (#461).
+    static std::mutex missed_mu;
+    static std::set<std::u16string> missed;
+    int turns = 1000;
+    {
+        std::lock_guard lk(missed_mu);
+        if (missed.count(port)) turns = 30;
+    }
+    for (int i = 0, late = 0; i < turns; ++i) {
         {
             std::lock_guard lk(wait_mutex());
             Guard g;
@@ -911,6 +912,10 @@ bool wait_for_service(const std::u16string& name) {
             }
         }
         ::usleep(15000);
+    }
+    {
+        std::lock_guard lk(missed_mu);
+        missed.insert(port);
     }
     PN_INFO("[port] Windows' services did not come up for %s", narrow(name).c_str());
     return false;

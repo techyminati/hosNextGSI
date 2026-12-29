@@ -15,6 +15,8 @@
 #include <cstdlib>
 #include <chrono>
 #include <cstring>
+#include <exception>
+#include <utility>
 #include <string>
 #include <unordered_map>
 #include <deque>
@@ -58,7 +60,7 @@ void bind_syscalls(u64 base, const char* image_name) {
     pe_exports(base, [&](const char* name, u64 va) {
         if (name[0] != 'N' || name[1] != 't') return;
         u32 insn = *gp<u32>(va);
-        if ((insn & 0xFFE0001F) != 0xD4000001) return;  // svc #imm16
+        if (!is_service_call(insn)) return;
         u32 ssn = (insn >> 5) & 0xFFFF;
         ++total;
         auto it = registry().find(name);
@@ -73,6 +75,12 @@ void bind_syscalls(u64 base, const char* image_name) {
         }
     });
     PN_INFO("[syscall] %s: %d services, %d implemented", image_name, total, bound);
+}
+
+u32 syscall_number(std::string_view name) {
+    for (u32 n = 0; n < 0x10000; ++n)
+        if (g_table[n].name && name == g_table[n].name) return n;
+    fatal("ntdll.dll has no %s", std::string(name).c_str());
 }
 
 const char* syscall_name(u32 ssn) { return ssn < 0x10000 && g_table[ssn].name ? g_table[ssn].name : "?"; }
@@ -203,7 +211,17 @@ void dispatch_syscall(u32 ssn, Call& c) {
             for (int i = 0; i < 4; ++i) args[i] = c.x(i);
             began = std::chrono::steady_clock::now();
         }
-        r = s.fn(c);
+        const u32 bad_before = c.th ? std::exchange(c.th->bad_pointer, 0) : 0;  // of the service that called back to here
+        try {
+            r = s.fn(c);
+        } catch (const std::exception& e) {  // a length that cannot be
+            PN_INFO("[syscall] %s: %s", s.name, e.what());
+            r = (ssn & 0x1000) ? 0 : st::ACCESS_VIOLATION;
+        }
+        if (c.th && std::exchange(c.th->bad_pointer, bad_before) && !c.replaced) {
+            PN_INFO("[syscall] %s: access violation", s.name);
+            r = (ssn & 0x1000) ? 0 : st::ACCESS_VIOLATION;
+        }
         if (count) count_call(ssn, (std::chrono::steady_clock::now() - began).count());
         if (slow) {
             auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();

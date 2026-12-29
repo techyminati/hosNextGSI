@@ -93,6 +93,7 @@ void fill_server_metrics(u64 psi) {
     for (int i = 0; i < 31; ++i) *gp<u32>(psi + srv::argbSystem + 4u * i) = kColors[i];
     *gp<u16>(psi + srv::dpiSystem) = static_cast<u16>(system_dpi());
     *gp<u16>(psi + srv::dpiSystem2) = static_cast<u16>(system_dpi());
+    *gp<u16>(psi + srv::bitsPixel) = 32;
     for (u32 k = 0; k < srv::dpiSteps; ++k) {
         const u64 e = psi + srv::dpiInfo + k * srv::dpiInfoSize;
         const u32 dpi = step_dpi(k);
@@ -128,6 +129,18 @@ void logfont(u64 p, i32 height, i32 weight, const char16_t* face) {
 }  // namespace
 
 // NtUserSystemParametersInfo(action, uiParam, pvParam, fWinIni)
+// A number that Control Panel\\Desktop has as text.
+static u32 desktop_number(const char16_t* name, u32 without) {
+    std::shared_ptr<RegNode> key;
+    const RegValue* v = nt_success(reg_open(kDesktopKey, false, key)) && key ? reg_value(*key, name) : nullptr;
+    if (!v || v->data.size() < 4) return without;
+    std::string text;
+    for (size_t i = 0; i + 1 < v->data.size() && v->data[i]; i += 2) text += static_cast<char>(v->data[i]);
+    char* end;
+    const long n = std::strtol(text.c_str(), &end, 10);
+    return end == text.c_str() ? without : static_cast<u32>(n);
+}
+
 static u64 parameters(Call& c, u32 dpi) {
     u32 action = c.arg32(0), ui = c.arg32(1);
     u64 pv = c.arg(2);
@@ -182,8 +195,11 @@ static u64 parameters(Call& c, u32 dpi) {
         if (r.empty()) return 0;
         work_area() = r;
         if (c.arg32(3) & 2)  // SPIF_SENDCHANGE
-            for (Window* w = desktop()->first_child(); w; w = w->next())
-                if (!w->server_proc) send_notify(w, 0x1A /*WM_SETTINGCHANGE*/, action, 0);
+            for (Window* w = desktop()->first_child(); w; w = w->next()) {
+                if (w->server_proc) continue;
+                if (w->style() & WS_MAXIMIZE) fit_later(w);
+                send_notify(w, 0x1A /*WM_SETTINGCHANGE*/, action, 0);
+            }
         return 1;
     }
     case 0x14: {  // SPI_SETDESKWALLPAPER: a UNICODE_STRING; none or an empty one is no picture. Our shell paints it (shell/wallpaper.cpp).
@@ -216,8 +232,21 @@ static u64 parameters(Call& c, u32 dpi) {
         return 1;
     case 0x68:  // SPI_GETWHEELSCROLLLINES
     case 0x6c:  // SPI_GETWHEELSCROLLCHARS
-        if (pv) *gp<u32>(pv) = 3;
+        if (pv) *gp<u32>(pv) = desktop_number(action == 0x68 ? u"WheelScrollLines" : u"WheelScrollChars", 3);
         return 1;
+    case 0x69:    // SPI_SETWHEELSCROLLLINES
+    case 0x6d: {  // SPI_SETWHEELSCROLLCHARS
+        std::shared_ptr<RegNode> key;
+        if (!nt_success(reg_open(kDesktopKey, false, key)) || !key) return 0;
+        std::u16string text;
+        for (char d : std::to_string(static_cast<i32>(ui))) text += static_cast<char16_t>(d);  // -1: a page
+        text.push_back(0);
+        reg_set_value(*key, action == 0x69 ? u"WheelScrollLines" : u"WheelScrollChars", reg::REG_SZ, reinterpret_cast<const u8*>(text.data()), text.size() * 2);
+        if (c.arg32(3) & 2)  // SPIF_SENDCHANGE
+            for (Window* w = desktop()->first_child(); w; w = w->next())
+                if (!w->server_proc) send_notify(w, 0x1A /*WM_SETTINGCHANGE*/, action, 0);
+        return 1;
+    }
     case 0x2006:  // SPI_GETCARETWIDTH
         if (pv) *gp<u32>(pv) = 1;
         return 1;

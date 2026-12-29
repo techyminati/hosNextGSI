@@ -14,7 +14,7 @@ namespace pn {
 const char* type_name(ObjType t) {
     static const char* names[] = {"File", "Directory", "SymbolicLink", "Event", "Mutant", "Semaphore", "Timer",
                                   "Section", "Key", "Process", "Thread", "Token", "IoCompletion", "KeyedEvent",
-                                  "TpWorkerFactory", "Job", "ALPC Port", "WaitCompletionPacket", "DxgkSharedResource", "Other"};
+                                  "TpWorkerFactory", "Job", "ALPC Port", "WaitCompletionPacket", "DxgkSharedResource", "Driver", "Other"};
     return names[static_cast<int>(t)];
 }
 
@@ -30,7 +30,8 @@ std::condition_variable& wait_cv() {
 
 static std::vector<ObjectWakeup*> g_wakeups;  // guarded by wait_mutex()
 
-ObjectWakeup::ObjectWakeup(std::atomic<u32>* s) : seq(s) {
+ObjectWakeup::ObjectWakeup(std::atomic<u32>* s, const std::vector<std::shared_ptr<Object>>* objs, Thread* a)
+    : seq(s), objects(objs), alert(a) {
     std::lock_guard lk(wait_mutex());
     g_wakeups.push_back(this);
 }
@@ -74,11 +75,13 @@ static void wake(Waiter& w) {
     w.cv.notify_one();
 }
 
+static void bump_one(ObjectWakeup& w) {
+    w.seq->fetch_add(1);
+    syscall(SYS_futex, reinterpret_cast<u32*>(w.seq), FUTEX_WAKE, 0x7FFFFFFF, nullptr, nullptr, 0);
+}
+
 static void bump_wakeups() {
-    for (ObjectWakeup* w : g_wakeups) {
-        w->seq->fetch_add(1);
-        syscall(SYS_futex, reinterpret_cast<u32*>(w->seq), FUTEX_WAKE, 0x7FFFFFFF, nullptr, nullptr, 0);
-    }
+    for (ObjectWakeup* w : g_wakeups) bump_one(*w);
 }
 
 void wake_waiters() {
@@ -99,7 +102,12 @@ void wake_shared() {
     }
     wait_cv().notify_all();
     if (async_shared()) async_cv().notify_all();
-    bump_wakeups();
+    for (ObjectWakeup* w : g_wakeups) {
+        bool shared = !w->objects && !w->alert;
+        if (w->objects)
+            for (auto& x : *w->objects) shared |= x->shared();
+        if (shared) bump_one(*w);
+    }
 }
 
 void wake_object(Object& o) {
@@ -112,7 +120,17 @@ void wake_object(Object& o) {
             }
     }
     if (o.watched || o.cell) async_cv().notify_all();
-    bump_wakeups();
+    for (ObjectWakeup* w : g_wakeups) {
+        if (!w->objects) {
+            if (!w->alert) bump_one(*w);
+            continue;
+        }
+        for (auto& x : *w->objects)
+            if (x.get() == &o || (o.cell && x->cell == o.cell)) {
+                bump_one(*w);
+                break;
+            }
+    }
 }
 
 void wake_port(Object& port) {
@@ -127,6 +145,8 @@ void wake_port(Object& port) {
 void wake_alerted(Thread& t) {
     for (Waiter* w = g_waiters; w; w = w->next)
         if (w->alert == &t) wake(*w);
+    for (ObjectWakeup* w : g_wakeups)
+        if (w->alert == &t) bump_one(*w);
 }
 
 Object::~Object() {
@@ -332,7 +352,7 @@ bool Namespace::insert(const std::u16string& path, std::shared_ptr<Object> obj, 
         }
     }
     obj->name = path;
-    if (obj->type == ObjType::Directory || obj->type == ObjType::SymbolicLink)
+    if (obj->type == ObjType::Directory || obj->type == ObjType::SymbolicLink || obj->type == ObjType::Driver)
         permanent_[key] = obj;
     else
         names_[key] = obj;

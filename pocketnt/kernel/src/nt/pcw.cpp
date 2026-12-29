@@ -39,7 +39,9 @@ struct Processor {
 constexpr u64 kLarge = 1ull << 0 | 1ull << 1 | 1ull << 2 | 1ull << 4 | 1ull << 5 | 7ull << 8 | 7ull << 12 | 1ull << 15 |
                        1ull << 21 | 1ull << 22 | 1ull << 23 | 1ull << 24 | 1ull << 26 | 1ull << 28 | 1ull << 32 | 1ull << 33;
 
-// Performance is work done against that at the nominal speed, so it has to be summed up over time.
+// Performance is work done against that at the nominal speed, so it has to be summed up over time. What the sums are divided by has 4 bytes
+// only: in units of 100 ns it began again every 7 minutes, and a value measured meanwhile was lost. In milliseconds that takes 49 days.
+constexpr u64 kMs = 10000;
 struct Sum {
     u64 at = 0, busy = 0;
     u64 performance = 0, utility = 0, frequency = 0;  // percent, or MHz, times 100 ns
@@ -57,7 +59,8 @@ std::vector<Processor> processors() {
     for (size_t i = 0; i < cpus.size(); ++i) {
         const CpuTimes& t = cpus[i];
         Sum& s = sums[i];
-        u64 busy = t.user + t.kernel, percent = t.mhz * 100ull / t.max_mhz;
+        u64 busy = t.user + t.kernel;
+        u64 percent = t.max_mhz ? (t.mhz ? std::min<u64>(1000, t.mhz * 100ull / t.max_mhz) : 0) : 100;
         s.performance += (now - s.at) * percent;
         s.frequency += (now - s.at) * t.mhz;
         if (busy > s.busy) s.utility += (busy - s.busy) * percent;
@@ -72,11 +75,12 @@ std::vector<Processor> processors() {
         p.v[15] = t.idle;
         p.v[17] = t.mhz;
         p.v[18] = percent;
-        p.v[22] = p.v[25] = p.v[27] = p.v[29] = p.v[34] = now;
-        p.v[24] = s.performance;
-        p.v[26] = s.utility;
-        p.v[33] = s.frequency;
-        p.v[28] = busy ? static_cast<u64>(static_cast<double>(s.utility) * static_cast<double>(t.kernel) / static_cast<double>(busy)) : 0;
+        p.v[22] = now;
+        p.v[25] = p.v[27] = p.v[29] = p.v[34] = now / kMs;
+        p.v[24] = s.performance / kMs;
+        p.v[26] = s.utility / kMs;
+        p.v[33] = s.frequency / kMs;
+        p.v[28] = busy ? static_cast<u64>(static_cast<double>(p.v[26]) * static_cast<double>(t.kernel) / static_cast<double>(busy)) : 0;
         p.v[30] = 100;
         for (int k = 0; k < 64; ++k) total.v[k] += p.v[k];
         out.push_back(std::move(p));
@@ -105,9 +109,9 @@ bool matches(std::u16string_view name, std::u16string_view mask) {
 }
 
 // The answer to a query: {size, offset of the first block}, then a block for every item
-// {size, offset of its first instance, number of instances, status, item, -, user data:64},
+// {size, offset of its first instance, number of instances, status, the counters that are there:64, user data:64},
 // the instances {size, id, offset of the counters, their number, name}
-// and the counters {size, id:16, bytes:16, value}. Offsets are from the start of what has them.
+// and the counters {size, number:16, bytes:16, value}, in the order of their numbers. Offsets are from the start of what has them.
 std::string collect(Query& q) {
     std::string out;
     auto put = [&](size_t at, u32 v) { std::memcpy(out.data() + at, &v, 4); };
@@ -137,7 +141,7 @@ std::string collect(Query& q) {
                     size_t c = out.size();
                     out.resize(c + 0x10);
                     put(c, 0x10);
-                    put(c + 4, k | static_cast<u32>(bytes) << 16);
+                    put(c + 4, static_cast<u32>(bytes) << 16 | k);
                     std::memcpy(out.data() + c + 8, &p.v[k], bytes);
                     ++counters;
                 }
@@ -149,7 +153,8 @@ std::string collect(Query& q) {
         put(block, static_cast<u32>(out.size() - block));
         put(block + 4, 0x20);
         put(block + 8, count);
-        put(block + 0x10, item.id);
+        const u64 there = item.mask & ((1ull << 35) - 1);
+        std::memcpy(out.data() + block + 0x10, &there, 8);
         std::memcpy(out.data() + block + 0x18, &item.user, 8);
     }
     put(0, static_cast<u32>(out.size()));

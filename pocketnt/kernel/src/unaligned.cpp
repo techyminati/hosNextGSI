@@ -7,6 +7,8 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "image.hpp"
+#include "log.hpp"
 #include "vm.hpp"
 
 // The encodings are those of the Arm Architecture Reference Manual (DDI 0487), "Loads and stores".
@@ -15,9 +17,10 @@ namespace pn {
 
 namespace {
 
-constexpr u32 kDetour = 16, kPoolBytes = 1 << 20, kPools = 8;
+constexpr u32 kDetour = 16, kPoolBytes = 256 << 10, kPools = 32;
 constexpr u32 kOften = 32;              // so many times at one place, and it is worth a detour
-constexpr i64 kReach = i64(120) << 20;  // of a jump, with some room
+constexpr u64 kCache = u64(128) << 20;  // what the translator reserves for its code, in one piece
+constexpr i64 kReach = i64(kCache) - 0x100;  // of a jump, less a little
 
 struct Pool {
     std::atomic<u64> start{0};
@@ -27,8 +30,14 @@ Pool g_pools[kPools];
 std::mutex g_lock;
 std::unordered_map<u64, u64> g_detours;  // by the address of the instruction; under g_lock
 
-bool is_load(u32 w) { return (w & 0x3FFFFC00) == 0x08DFFC00 || (w & 0x3FFFFC00) == 0x38BFC000; }  // LDAR, LDAPR
-bool is_store(u32 w) { return (w & 0x3FFFFC00) == 0x089FFC00; }                                   // STLR
+// The ones with an offset: STLUR, LDAPUR, and the loads that extend the sign, of which not every size has both.
+bool has_offset(u32 w) { return (w & 0x3F200C00) == 0x19000000 && (w >> 22 & 3) + (w >> 30) < 5; }
+bool is_load(u32 w) {  // LDAR, LDAPR, LDAPUR
+    return (w & 0x3FFFFC00) == 0x08DFFC00 || (w & 0x3FFFFC00) == 0x38BFC000 || (has_offset(w) && (w >> 22 & 3));
+}
+bool is_store(u32 w) { return (w & 0x3FFFFC00) == 0x089FFC00 || (has_offset(w) && !(w >> 22 & 3)); }  // STLR, STLUR
+// The same access without an order: LDUR or STUR and their like, which differ in these bits only, or LDR or STR.
+u32 plain_of(u32 w) { return has_offset(w) ? (w & ~0x3F000000u) | 0x38000000 : (w & 0xC00003FF) | (is_load(w) ? 0x39400000 : 0x39000000); }
 u32 word_at(u64 at) { return __atomic_load_n(gp<u32>(at), __ATOMIC_ACQUIRE); }
 u32 jump(u64 from, u64 to) { return 0x14000000 | (u32(i64(to - from) / 4) & 0x3FFFFFF); }
 u64 target(u64 at, u32 w) { return at + u64(i64(i32(w << 6) >> 6) * 4); }
@@ -49,25 +58,47 @@ bool in_pool(u64 at) {
     return false;
 }
 
+u64 new_pool(Pool& p, u64 lowest, u64 highest) {
+    VmPlacement near;
+    near.lowest = lowest;
+    near.highest = highest;
+    u64 start = 0, size = kPoolBytes;
+    if (!nt_success(AddressSpace::get().allocate(start, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE, near))) return 0;
+    p.start.store(start);
+    return start;
+}
+
 // Room for one more that pc can jump to, or 0.
 u64 room_near(u64 pc) {
+    static std::unordered_map<u64, u32> none;  // where nothing was free, by 16 MB: the search is slow, and seldom has another result later
     for (Pool& p : g_pools) {
         u64 start = p.start.load();
         if (!start) {
-            VmPlacement near;
-            near.lowest = pc > u64(kReach) + 0x10000 ? align_up(pc - kReach, 0x10000) : 0x10000;
-            near.highest = align_down(pc + kReach, 0x10000) - 1;
-            u64 size = kPoolBytes;
-            if (!nt_success(AddressSpace::get().allocate(start, size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE, near))) return 0;
-            p.start.store(start);
+            if (u32& n = none[pc >> 24]; n && n++ % 1024) return 0;
+            start = new_pool(p, pc > u64(kReach) + 0x10000 ? align_up(pc - kReach, 0x10000) : 0x10000, align_down(pc + kReach, 0x10000) - 1);
+            if (!start) return none[pc >> 24] = 1, 0;
         }
-        const i64 way = i64(start - pc);
-        if (way > -kReach && way < kReach && p.used.load() < kPoolBytes) return start + p.used.fetch_add(kDetour);
+        const u32 used = p.used.load();  // under g_lock
+        const i64 way = i64(start + used - pc);
+        if (used >= kPoolBytes || way <= -kReach || way >= kReach) continue;
+        p.used.store(used + kDetour);
+        return start + used;
     }
     return 0;
 }
 
 }  // namespace
+
+void room_for_detours(u64 base, u64 size) {
+    if (size != kCache || !(g_ec || g_wow)) return;
+    std::lock_guard lk(g_lock);
+    for (Pool& p : g_pools) {
+        if (p.start.load()) continue;
+        const u64 start = new_pool(p, base + size, base + size + (1 << 20) - 1);
+        if (g_verbose >= 1) logf("[trap] room for detours at %llx, behind %llx", (unsigned long long)start, (unsigned long long)base);
+        return;
+    }
+}
 
 void unaligned_again(u64 pc) {
     u32 w = word_at(pc);
@@ -86,7 +117,7 @@ void unaligned_again(u64 pc) {
         const u64 room = room_near(pc);
         if (!room) return;
         at = room;
-        const u32 plain = (w & 0xC00003FF) | (load ? 0x39400000 : 0x39000000);  // LDR, STR
+        const u32 plain = plain_of(w);
         u32* code = gp<u32>(at);
         code[0] = load ? plain : 0xD5033BBF;  // dmb ish
         code[1] = load ? 0xD50339BF : plain;  // dmb ishld

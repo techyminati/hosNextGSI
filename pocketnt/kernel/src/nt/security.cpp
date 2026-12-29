@@ -1,12 +1,16 @@
 // Security descriptors. Nothing here is enforced. An object is the user's and Everyone may do anything
-// with it, until a program gives a file or directory a descriptor: that one is kept beside the file, in
+// with it, but for the folders of Windows and of its programs, which programs look at before they trust what is there; until a program gives a file or directory a descriptor: that one is kept beside the file, in
 // an extended attribute of the host's, because programs look at what they wrote (the Recycle Bin does).
+#include <strings.h>
+#include <sys/stat.h>
 #include <sys/xattr.h>
 
 #include <cstring>
+#include <initializer_list>
 #include <string>
 
 #include "../file.hpp"
+#include "../fs.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
 #include "../thread.hpp"
@@ -72,31 +76,82 @@ std::string write_descriptor(const Descriptor& d, u32 what) {
     return out;
 }
 
+struct Ace {
+    u32 mask;
+    u8 authority;
+    std::initializer_list<u32> sid;
+};
+
+std::string make_dacl(std::initializer_list<Ace> aces, u8 flags) {
+    std::string out(8, '\0');
+    u16 count = 0;
+    for (const Ace& a : aces) {
+        alignas(4) u8 b[48] = {};
+        const u16 size = static_cast<u16>(8 + write_sid(reinterpret_cast<u64>(b) + 8, a.authority, a.sid));
+        b[1] = flags;
+        std::memcpy(b + 2, &size, 2);
+        std::memcpy(b + 4, &a.mask, 4);
+        out.append(reinterpret_cast<char*>(b), size);
+        ++count;
+    }
+    const u16 size = static_cast<u16>(out.size());
+    out[0] = 2;  // ACL_REVISION
+    std::memcpy(&out[2], &size, 2);
+    std::memcpy(&out[4], &count, 2);
+    return out;
+}
+
+constexpr u32 kAll = 0x1F01FF, kReadAndRun = 0x1200A9;
+constexpr u8 kInherit = 3;  // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+
 Descriptor default_descriptor() {
     Descriptor d;
-    u8 b[64] = {};
-    u64 at = reinterpret_cast<u64>(b);
-    d.owner.assign(reinterpret_cast<char*>(b), write_account_sid(at, Account::User));
+    alignas(4) u8 b[64] = {};
+    d.owner.assign(reinterpret_cast<char*>(b), write_account_sid(reinterpret_cast<u64>(b), Account::User));
     d.group = d.owner;
-    // One ACE: Everyone, all access, inherited by children.
-    std::memset(b, 0, sizeof b);
-    u16 ace = static_cast<u16>(8 + write_sid(at + 16, 1, {0})), acl = static_cast<u16>(8 + ace), count = 1;
-    u32 all = 0x1F01FF;
-    b[0] = 2;  // ACL_REVISION
-    std::memcpy(b + 2, &acl, 2);
-    std::memcpy(b + 4, &count, 2);
-    b[9] = 3;  // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
-    std::memcpy(b + 10, &ace, 2);
-    std::memcpy(b + 12, &all, 4);
-    d.dacl.assign(reinterpret_cast<char*>(b), acl);
+    d.dacl = make_dacl({{kAll, 1, {0}}}, kInherit);  // Everyone
+    d.control = kDaclPresent;
+    return d;
+}
+
+// 0: neither, 1: the drive with Windows or a folder that Windows' setup makes there, 2: what is in such a folder.
+int system_place(const std::string& path) {
+    const std::string& c = volumes().front().host;
+    if (path.compare(0, c.size(), c) != 0) return 0;
+    if (path.size() <= c.size() + 1) return 1;
+    if (path[c.size()] != '/') return 0;
+    const size_t from = c.size() + 1, end = path.find('/', from);
+    const std::string top = path.substr(from, end == std::string::npos ? end : end - from);
+    bool ours = false;
+    for (const char* name : {"Windows", "Program Files", "Program Files (x86)"}) ours |= !strcasecmp(top.c_str(), name);
+    if (!ours) return 0;
+    if (end == std::string::npos) return 1;
+    // Everyone may put something there.
+    return !strncasecmp(path.c_str() + from, "Windows/Temp", 12) && (path.size() == from + 12 || path[from + 12] == '/') ? 0 : 2;
+}
+
+Descriptor system_descriptor(int place, bool directory) {
+    Descriptor d;
+    alignas(4) u8 b[64] = {};
+    const u64 at = reinterpret_cast<u64>(b);
+    // TrustedInstaller, and Administrators for what was installed
+    const u32 n = place == 1 ? write_sid(at, 5, {80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464}) : write_sid(at, 5, {32, 544});
+    d.owner.assign(reinterpret_cast<char*>(b), n);
+    d.group = d.owner;
+    // SYSTEM, Administrators, Users
+    d.dacl = make_dacl({{kAll, 5, {18}}, {kAll, 5, {32, 544}}, {kReadAndRun, 5, {32, 545}}}, directory ? kInherit : 0);
     d.control = kDaclPresent;
     return d;
 }
 
 Descriptor descriptor_of(const std::string& path) {
+    if (path.empty()) return default_descriptor();
     char b[kMax];
-    ssize_t n = path.empty() ? -1 : getxattr(path.c_str(), kSecurity, b, sizeof b);
-    return n < 20 ? default_descriptor() : read_descriptor(reinterpret_cast<u64>(b));
+    const ssize_t n = getxattr(path.c_str(), kSecurity, b, sizeof b);
+    if (n >= 20) return read_descriptor(reinterpret_cast<u64>(b));
+    const int place = system_place(path);
+    struct stat sb;
+    return place ? system_descriptor(place, stat(path.c_str(), &sb) == 0 && S_ISDIR(sb.st_mode)) : default_descriptor();
 }
 
 std::string path_of(u64 handle) {

@@ -143,6 +143,7 @@ struct Request {
     // Tries once; true when the request is finished. `end`: it has to finish now, with this status.
     std::function<bool(NTSTATUS& s, u64& info, NTSTATUS end)> attempt;
     bool done = false;
+    bool sync_wait = false;
     NTSTATUS result = 0;
 };
 
@@ -262,7 +263,7 @@ void finish(Request& r, NTSTATUS s, u64 info) {  // net_mutex may be held, wait_
     if (r.apc) return wake_waiters();
     // The event and the port have woken theirs. Not everyone: a service's threads all wait, and its sockets are busy.
     if (f) wake_object(*f);
-    wait_cv().notify_all();
+    if (r.sync_wait) wait_cv().notify_all();
 }
 
 // ---- state of a socket as events ------------------------------------------------------------
@@ -284,7 +285,7 @@ u32 current_events(Endpoint& ep, u32 want, NTSTATUS& status) {
     pollfd p{ep.fd, POLLIN | POLLOUT | POLLPRI | POLLRDHUP, 0};
     if (::poll(&p, 1, 0) < 0) return got;
     if (ep.listening) {
-        if ((p.revents & POLLIN) || !ep.accepted.empty()) got |= want & EV_ACCEPT;
+        if (p.revents & POLLIN) got |= want & EV_ACCEPT;  // not those in `accepted`, which somebody is about to take
         return got;
     }
     if ((p.revents & POLLOUT) && !(p.revents & POLLERR)) got |= want & EV_SEND;
@@ -468,7 +469,8 @@ NTSTATUS submit(const Io& io, const std::shared_ptr<Request>& r, bool may_wait) 
             return s;
         }
         if (!may_wait) return S_NOT_READY;
-        if (!io.f->synchronous()) r->iosb.pend();
+        if (io.f->synchronous()) r->sync_wait = true;
+        else r->iosb.pend();
         n.requests.push_back(r);
         start_net();
     }
@@ -965,7 +967,7 @@ NTSTATUS poll_request(const Io& io, u64 in, u32 in_len, u64 out, u32 out_len) {
         r->others.emplace_back(f->sock, static_cast<short>(want));
     }
     int64_t t = *gp<int64_t>(in);
-    if (t != INT64_MAX) {
+    if (t != INT64_MAX && t != INT64_MIN) {
         r->timed = true;
         int64_t rel = t <= 0 ? -t : std::max<int64_t>(0, t - static_cast<int64_t>(system_time_100ns()));
         r->deadline = Clock::now() + std::chrono::nanoseconds(std::min<int64_t>(rel, 864000000000ll * 365) * 100);
@@ -1189,9 +1191,9 @@ NTSTATUS afd_ioctl(Call& c, const std::shared_ptr<File>& f, u64 event, u64 apc, 
             if (out_len < static_cast<u64>(data) + local + remote) return st::BUFFER_TOO_SMALL;
             auto r = io.make();
             r->events = POLLIN;
-            r->attempt = [ep, t, out, data, local, remote, have = false](NTSTATUS& s, u64& info, NTSTATUS end) mutable {
-                if (end) {
-                    s = end;
+            r->attempt = [ep, t, out, data, local, remote, r = r.get(), have = false](NTSTATUS& s, u64& info, NTSTATUS end) mutable {
+                if (end || ep->closed) {
+                    s = end ? end : S_CANCELLED;
                     return true;
                 }
                 if (!have) {
@@ -1218,12 +1220,13 @@ NTSTATUS afd_ioctl(Call& c, const std::shared_ptr<File>& f, u64 event, u64 apc, 
                     have = true;
                 }
                 if (data) {
-                    pollfd p{t->fd, POLLIN, 0};
-                    if (::poll(&p, 1, 2000) > 0) {
-                        about_to_write(out, data);
-                        ssize_t n = ::recv(t->fd, gp<void>(out), data, MSG_DONTWAIT);
-                        info = n > 0 ? static_cast<u64>(n) : 0;
-                    }
+                    // It is finished once the first data are there, which can take as long as the other side likes: browsers connect
+                    // ahead. Meanwhile it waits for the new connection, and the next request can have the next one.
+                    r->ep = t->sock;
+                    about_to_write(out, data);
+                    ssize_t n = ::recv(t->fd, gp<void>(out), data, MSG_DONTWAIT);
+                    if (n < 0 && (errno == EAGAIN || errno == EINTR)) return false;
+                    info = n > 0 ? static_cast<u64>(n) : 0;
                 }
                 return true;
             };

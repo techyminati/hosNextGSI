@@ -6,6 +6,8 @@ namespace pn {
 // What newer Linux does in one call, for the phones without it: Android 10 runs on Linux 4.9 and later, and
 // forbids apps the calls it does not know itself. POCKETNT_OLD_LINUX=1 behaves as if this were such a phone.
 
+bool pretend_old_linux();
+
 // Maps at this address or, with errno EEXIST, not at all. MAP_FIXED_NOREPLACE alone does that from Linux 4.17 on;
 // before, the address is a wish.
 void* map_at(u64 at, u64 size, int prot, int flags, int fd = -1, u64 offset = 0);

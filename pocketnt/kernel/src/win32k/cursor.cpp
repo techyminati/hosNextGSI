@@ -259,6 +259,9 @@ static u64 set_icon_data(Call& c) {
     ci->hot_y = *gp<i16>(p + 0x1e);
     if (ci->shared && !ci->res_id && ci->res_name.empty()) ci->shared = false;
     take_bitmaps(ci->frame, *gp<u64>(p + 0x20), *gp<u64>(p + 0x28));
+    // They are the icon's from now on, user32 does not delete them.
+    for (u64 at : {0x20, 0x28, 0x30})
+        if (const u64 h = *gp<u64>(p + at); gdi_get_as<Bitmap>(h, GDI_BITMAP)) gdi_delete(h);
     return 1;
 }
 NTSYS(NtUserSetCursorIconData) { return set_icon_data(c); }

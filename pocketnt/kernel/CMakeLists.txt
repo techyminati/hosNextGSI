@@ -40,7 +40,7 @@ if(ANDROID)
   target_compile_options(pntgpu PRIVATE --target=aarch64-linux-android33
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
   target_link_options(pntgpu PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
-  target_link_libraries(pntgpu PRIVATE vulkan)
+  target_link_libraries(pntgpu PRIVATE vulkan nativewindow)
   # The standalone Vulkan ICD daemon for Windows Vulkan programs (driver/vulkan).
   add_executable(pntvk ../driver/vulkan/main.cpp ../driver/vulkan/triangle.cpp)
   target_compile_options(pntvk PRIVATE --target=aarch64-linux-android33

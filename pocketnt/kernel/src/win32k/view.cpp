@@ -202,6 +202,8 @@ void fit_window(Call& c, Window* w) {
     if (w->style() & WS_MAXIMIZE) {
         MinMaxInfo mm = min_max_info(c, w);
         if (!w->dead) set_window_pos(c, w, 0, mm.max_pos[0], mm.max_pos[1], mm.max_size[0], mm.max_size[1], 0x14);
+    } else if (Rect to = w->rect(); main_window(w) && fit_screen(w, to)) {
+        set_window_pos(c, w, 0, to.left, to.top, to.width(), to.height(), 0x14);
     } else if (main_window(w)) {  // its caption within reach
         const Rect r = w->rect(), work = work_area();
         const i32 x = std::max(work.left, std::min(r.left, work.right - r.width()));

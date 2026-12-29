@@ -2,6 +2,7 @@
 // and the user one win32k keeps for window classes, registered messages and clipboard
 // formats. String atoms count up from 0xC000; integer atoms ("#123", or a value below
 // 0xC000 passed in place of a name) stand for themselves.
+#include <algorithm>
 #include <cstring>
 #include <mutex>
 
@@ -123,7 +124,7 @@ static NTSTATUS atom_delete(AtomTable& t, u16 atom) {
 // A name argument: a pointer to WCHARs and a length in bytes.
 static std::u16string wname(u64 p, u32 bytes) {
     if (!p) return {};
-    return std::u16string(gp<char16_t>(p), bytes / 2);
+    return std::u16string(gp<char16_t>(p), std::min(bytes / 2, 256u));  // 255 are the most, and one more is refused
 }
 
 // ---- ntdll's atom services ----------------------------------------------------------------

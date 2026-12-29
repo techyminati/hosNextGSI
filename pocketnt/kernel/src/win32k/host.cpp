@@ -219,8 +219,12 @@ void show_glass(Window* w, const Rect& r0) {
 }
 
 // A window without a bitmap of its own (WS_EX_NOREDIRECTIONBITMAP) shows what is behind it where its
-// children have drawn nothing: the desktop's icons are such a layer.
-bool see_through(Window* w) { return (w->exstyle() & 0x200000) && !w->overlays; }
+// children have drawn nothing: the desktop's icons are such a layer. A frame with a caption is DWM's, and never like that.
+bool see_through(Window* w) { return (w->exstyle() & 0x200000) && !w->overlays && (w->style() & WS_CAPTION) != WS_CAPTION; }
+
+// The same where a tree of visuals is all there is to see: docks, tips and the like have round corners and glass. One with a
+// caption would have a backdrop by DWM (Mica) under its visuals, and has its surface instead.
+bool visuals_alone(Window* w) { return (w->exstyle() & 0x200000) && w->overlays && (w->style() & WS_CAPTION) != WS_CAPTION; }
 
 void blend_window(Window* w, const Rect& r0) {
     const Rect wr = w->rect();
@@ -313,6 +317,23 @@ void opaque_window(Window* w, const Rect& r) {
     if (w->overlays) lay_over(w, r);
 }
 
+// Beside a maximized window: each row goes on in the colour that the window ends with.
+void extend(Window* w, const Rect& r, int side) {
+    const Rect work = work_area(), c = w->client();
+    const i32 from = side ? std::min(work.right, c.right) - 1 : std::max(work.left, c.left);
+    const Rect column{from, r.top, from + 1, r.bottom};
+    if (from < 0 || from >= g_to.w || c.empty()) return;
+    // Another window may cover the column: what is there comes back.
+    std::vector<u32> kept(size_t(r.height()));
+    for (i32 y = r.top; y < r.bottom; ++y) kept[size_t(y - r.top)] = frame_pixels()[size_t(y) * g_to.w + from];
+    opaque_window(w, column);
+    for (i32 y = r.top; y < r.bottom; ++y) {
+        u32* row = frame_pixels() + size_t(y) * g_to.w;
+        std::fill(row + r.left, row + r.right, row[from]);
+        row[from] = kept[size_t(y - r.top)];
+    }
+}
+
 // Signed distance to a rounded rectangle at the pixel centre. Straight
 // edges, including most of the shadow, need no square root.
 float frame_distance(const Rect& b, int x, int y, int radius) {
@@ -391,10 +412,17 @@ void compose(const Rect& dirty) {
                 subtract(left, Rect{b.left, b.top + dp(8), b.right, b.bottom - dp(8)});
                 continue;
             }
+            if (!w->layered && !see_through(w) && !g_to.view)
+                for (int side : {0, 1})
+                    if (const Rect beside = beside_maximized(w, side); !beside.empty())
+                        for (const Rect& r : intersect_with(left, beside)) {
+                            extend(w, r, side);
+                            subtract(left, r);
+                        }
             Rects mine = intersect_with(left, w->rect());
             if (mine.empty()) continue;
             if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
-            if ((w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w)) {
+            if ((w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w) || visuals_alone(w)) {
                 later.push_back({w, mine, {}});
                 continue;
             }
@@ -417,7 +445,7 @@ void compose(const Rect& dirty) {
                 compose_frame(later[i].w, later[i].frame, r);
                 continue;
             }
-            blend_window(later[i].w, r);
+            if (!visuals_alone(later[i].w)) blend_window(later[i].w, r);
             if (later[i].w->overlays) lay_over(later[i].w, r);
         }
     if (ready()) draw_caret(frame_pixels(), g_to.w, g_to.h, dirty);
@@ -781,7 +809,7 @@ i64 now_us() {
         {
             UserGuard g;
             arrange(all);
-            std::swap(dirty, display().dirty);
+            if (now_ms() >= display().not_before) std::swap(dirty, display().dirty);
             dirty = intersect(dirty, Rect{0, 0, g_w, g_h});
             // Views first, then the screen: it is not composed while nobody looks.
             for (auto& c : all) {
@@ -822,6 +850,11 @@ i64 now_us() {
             }
             g_to = {reinterpret_cast<u32*>(g_frame + kFrameHeader), g_w, g_h, 0};
             if (!dirty.empty()) {
+                if (ready()) {  // what is beside a maximized window goes with its last column
+                    const Rect work = work_area();
+                    if (dirty.left <= work.left + 1) dirty.left = 0;
+                    if (dirty.right >= work.right - 1) dirty.right = g_w;
+                }
                 if (drawn) drawn->before(g_to.pixels, g_w, g_h, 0, dirty);
                 compose(dirty);
                 if (drawn && drawn->after(g_to.pixels, g_w)) ev->notify_all();  // to be told of

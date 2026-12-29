@@ -442,10 +442,7 @@ NTSYS(NtUserBeginPaint) {
     if (!w) return 0;
     u64 ps = c.arg(1);
     if (w->ncpaint) {
-        w->ncpaint = false;
-        // Like DWM's, the frame does not depend on the program: themes leave it out where there is composition.
-        if (!w->child()) draw_frame(w);
-        send_message(c, w, 0x85 /*WM_NCPAINT*/, 1, 0);
+        paint_frame(c, w);
         if (w->dead) return 0;
     }
     Rect upd = intersect(w->update, w->client());
@@ -471,6 +468,7 @@ NTSYS(NtUserBeginPaint) {
 NTSYS(NtUserEndPaint) {
     u64 ps = c.arg(1);
     if (ps) release_dc(*gp<u64>(ps));
+    if (Window* w = window(c.arg(0))) match_scroll_bars(w);
     return 1;
 }
 

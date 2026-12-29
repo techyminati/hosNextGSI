@@ -18,6 +18,8 @@
 
 #include "../boot.hpp"
 #include "../fs.hpp"
+#include "../hostgpu.hpp"
+#include "../hostinfo.hpp"
 #include "../log.hpp"
 #include "../spawn.hpp"
 #include "../syscall.hpp"
@@ -60,7 +62,24 @@ bool have_gpu() {
 u32 display_luid() { return have_gpu() ? kGpuLuidLow : kLuidLow; }
 bool is_adapter(u32 h) { return h == kAdapter || (h == kGpu && have_gpu()); }
 bool is_luid(const u32* luid) { return luid[1] == kLuidHigh && (luid[0] == kLuidLow || (luid[0] == kGpuLuidLow && have_gpu())); }
-const char16_t* adapter_name(bool gpu) { return gpu ? u"PocketNT Graphics (Vulkan)" : u"Microsoft Basic Render Driver"; }
+const std::u16string& adapter_name(bool gpu) {
+    static const std::u16string gpu_name = [] {
+        std::u16string n = host_gpu_name();
+        return n.empty() ? std::u16string(u"PocketNT Graphics (Vulkan)") : n;
+    }();
+    static const std::u16string soft_name = u"Microsoft Basic Render Driver";  // programs know it by that
+    return gpu ? gpu_name : soft_name;
+}
+void adapter_ids(bool gpu, u32& vendor, u32& device) {
+    if (gpu) {
+        const HostGpuInfo& hw = host_gpu_info();
+        vendor = hw.valid ? hw.vendor_id : 0x1010;
+        device = hw.valid ? hw.device_id : 0x4E54;
+    } else {
+        vendor = 0x1414;
+        device = 0x8C;
+    }
+}
 constexpr u32 kTarget = 0x100;  // the display's number
 // The display shows 60 pictures a second, by the clock: there is no other sign of the real one here.
 constexpr u64 kPicture = 1'000'000'000 / 60;
@@ -70,8 +89,12 @@ u64 display_clock() {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return u64(t.tv_sec) * 1'000'000'000 + u64(t.tv_nsec);
 }
-// {vendor, device}
-constexpr u32 kIds[2][2] = {{0x1414, 0x8C}, {0x1010, 0x4E54}};
+
+// The GPU uses the phone's memory. Half of that is what a program may have of it: Android ends us for much more.
+u64 memory_for_pictures() { return host_memory().total / 2; }
+
+// A phone's GPU has no memory of its own. Games ask for some all the same, as a PC's sets some aside: with none, DirectDraw tells of 32 MB.
+u64 memory_aside() { return std::min<u64>(host_memory().total / 8, 1ull << 30) & ~u64{0xFFFFF}; }
 
 void put(u64 at, std::u16string_view v) {
     std::memcpy(gp<void>(at), v.data(), v.size() * 2);
@@ -212,11 +235,13 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
         if (gpu && *gp<u32>(data) > 2) return 0xC000000F;  // for Direct3D 10 and 11 only. STATUS_NO_SUCH_FILE
         put(data + 4, gpu ? u"C:\\Windows\\System32\\pntd3d.dll" : u"C:\\Windows\\System32\\d3d10warp.dll");
         return st::SUCCESS;
-    case 3:  // GETSEGMENTSIZE {dedicated video, dedicated system, shared}
+    case 3: {  // GETSEGMENTSIZE {dedicated video, dedicated system, shared}
         if (size < 0x18) return st::BUFFER_TOO_SMALL;
-        gp<u64>(data)[0] = gp<u64>(data)[1] = 0;
-        gp<u64>(data)[2] = u64(sysconf(_SC_PHYS_PAGES)) * 4096 / 2;
+        gp<u64>(data)[0] = memory_aside();
+        gp<u64>(data)[1] = 0;
+        gp<u64>(data)[2] = memory_for_pictures();
         return st::SUCCESS;
+    }
     case 5:  // FLIPQUEUEINFO {frames in the hardware, in software, flags}
         if (size < 12) return st::BUFFER_TOO_SMALL;
         gp<u32>(data)[0] = 1;
@@ -227,6 +252,15 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
         if (size < 0x820) return st::BUFFER_TOO_SMALL;
         std::memset(gp<void>(data), 0, 0x820);
         put(data, adapter_name(gpu));
+        if (gpu) {
+            const HostGpuInfo& hw = host_gpu_info();
+            if (hw.valid) {
+                const std::string driver = (hw.driver_name.empty() ? std::string("Vulkan") : hw.driver_name) +
+                                           (hw.driver_info.empty() ? std::string() : " " + hw.driver_info);
+                put(data + 0x208, widen(driver));
+                put(data + 0x618, adapter_name(gpu));
+            }
+        }
         return st::SUCCESS;
     case 9:  // CURRENTDISPLAYMODE {source, mode}. Without it Direct3D 9 gives a whole screen up after the first picture.
         if (size < 4 + sizeof(Mode)) return st::BUFFER_TOO_SMALL;
@@ -245,11 +279,51 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
         if (size < 8) return st::BUFFER_TOO_SMALL;
         *gp<u64>(data) = 10ull << 48 | u64(g_config.build) << 16 | 1;
         return st::SUCCESS;
-    case 48:  // QUERYREGISTRY {.., status@0x21c}: 2 = no such value
-        if (size < 0x228) return st::BUFFER_TOO_SMALL;
+    case 48: {  // QUERYREGISTRY: values a display adapter's registry key would have
+        if (size < 0x220) return st::BUFFER_TOO_SMALL;
+        const u32 query_type = *gp<u32>(data);
+        std::u16string want;
+        for (u32 i = 0; i < 260; ++i) {
+            const char16_t c = gp<char16_t>(data + 8)[i];
+            if (!c) break;
+            want.push_back(c);
+        }
+        want = upcase(want);
+        const u64 out = data + 0x220;
+        const u32 room = size - 0x220;
+        auto answer = [&](const std::u16string& value) -> NTSTATUS {
+            const u32 bytes = static_cast<u32>((value.size() + 1) * 2);
+            *gp<u32>(data + 0x218) = bytes;  // OutputValueSize
+            if (bytes > room) {
+                *gp<u32>(data + 0x21C) = 1;  // D3DDDI_QUERYREGISTRY_STATUS_BUFFER_OVERFLOW
+                return st::SUCCESS;
+            }
+            std::memcpy(gp<void>(out), value.c_str(), bytes);
+            *gp<u32>(data + 0x21C) = 0;  // success
+            return st::SUCCESS;
+        };
+        if (query_type == 3) return answer(gpu ? u"C:\\Windows\\System32\\pntd3d.dll" : u"C:\\Windows\\System32\\d3d10warp.dll");
+        if (query_type == 2) return answer(u"C:\\Windows\\System32");
+        if (query_type == 1 || query_type == 0) {
+            std::u16string driver_version = u"10." + widen(std::to_string(g_config.build)) + u".1.0";
+            if (want == u"DRIVERDESC" || want == u"HARDWAREINFORMATION.ADAPTERSTRING" || want == u"HARDWAREINFORMATION.CHIPTYPE")
+                return answer(adapter_name(gpu));
+            if (want == u"PROVIDERNAME") return answer(u"PocketNT");
+            if (want == u"DRIVERVERSION") return answer(driver_version);
+            if (want == u"MATCHINGDEVICEID")
+                return answer(gpu ? u"ROOT\\POCKETNT\\0000" : u"ROOT\\BASICRENDER\\0000");
+            if (want == u"HARDWAREINFORMATION.BIOSSTRING") {
+                const HostGpuInfo& hw = host_gpu_info();
+                if (gpu && hw.valid)
+                    return answer(u"PocketNT Vulkan " + widen(hw.driver_name + (hw.driver_info.empty() ? "" : " " + hw.driver_info)));
+                return answer(u"PocketNT");
+            }
+            if (want == u"HARDWAREINFORMATION.DACTYPE") return answer(gpu ? u"Integrated" : u"Software");
+        }
         *gp<u32>(data + 0x218) = 0;
-        *gp<u32>(data + 0x21C) = 2;
+        *gp<u32>(data + 0x21C) = 2;  // D3DDDI_QUERYREGISTRY_STATUS_FAIL
         return st::SUCCESS;
+    }
     case 60:  // ADAPTER_UNIQUE_GUID, as text
         if (size < 0x50) return st::BUFFER_TOO_SMALL;
         put(data, gpu ? u"{504E5400-0001-4000-8000-000000000002}" : u"{504E5400-0001-4000-8000-000000000001}");
@@ -271,8 +345,7 @@ NTSYS(NtGdiDdDDIQueryAdapterInfo) {
     case 31:                                // PHYSICALADAPTERDEVICEIDS {index, vendor, device, ...}
         if (size < 0x1C) return st::BUFFER_TOO_SMALL;
         std::memset(gp<void>(data + 4), 0, 0x18);
-        gp<u32>(data)[1] = kIds[gpu][0];
-        gp<u32>(data)[2] = kIds[gpu][1];
+        adapter_ids(gpu, gp<u32>(data)[1], gp<u32>(data)[2]);
         return st::SUCCESS;
     }
     PN_INFO("[dxgk] adapter info %u (%u bytes) is not known", type, size);
@@ -384,8 +457,7 @@ NTSYS(NtUserDisplayConfigGetDeviceInfo) {
         if (size < 0x808) return st::INVALID_PARAMETER;
         std::memset(gp<void>(p + 0x14), 0, size - 0x14);
         for (u64 at : {p + 0x14, p + 0x340}) {  // {bus, vendor, device, subsystem x 2, revision, driver model, name}
-            gp<u32>(at)[1] = kIds[gpu][0];
-            gp<u32>(at)[2] = kIds[gpu][1];
+            adapter_ids(gpu, gp<u32>(at)[1], gp<u32>(at)[2]);
             gp<u32>(at)[6] = 2000;
             put(at + 0x1C, adapter_name(gpu));
         }
@@ -538,17 +610,19 @@ NTSYS(NtGdiDdDDIUnlock2) { return st::SUCCESS; }
 NTSYS(NtGdiDdDDIQueryVideoMemoryInfo) {
     u64 p = c.arg(0);
     if (!p || !is_adapter(*gp<u32>(p + 8))) return st::INVALID_PARAMETER;
-    u64 total = u64(sysconf(_SC_PHYS_PAGES)) * 4096 / 2, used = 0;
+    const u64 total = memory_for_pictures();
+    u64 used = 0;
     {
         std::lock_guard lk(g_mu);
         for (auto& [h, o] : g_objects)
             if (o->type == Object::Allocation) used += o->size;
     }
-    bool shared = *gp<u32>(p + 0xC) == 1;  // the adapter has no memory of its own
-    gp<u64>(p + 0x10)[0] = shared ? total : 0;
-    gp<u64>(p + 0x10)[1] = shared ? used : 0;
+    // Local, 0, and the rest, 1. Where processor and GPU have the same memory, all of it is local.
+    const bool local = *gp<u32>(p + 0xC) == 0;
+    gp<u64>(p + 0x10)[0] = local ? total : 0;
+    gp<u64>(p + 0x10)[1] = local ? used : 0;
     gp<u64>(p + 0x10)[2] = 0;
-    gp<u64>(p + 0x10)[3] = shared ? total / 2 : 0;
+    gp<u64>(p + 0x10)[3] = local ? total / 2 : 0;
     return st::SUCCESS;
 }
 
@@ -767,13 +841,30 @@ NTSYS(NtGdiDdDDIPresent) {
     if (!w) return st::INVALID_PARAMETER;
     if (!(flags & 0x40)) to = Rect{0, 0, w->client().width(), w->client().height()};  // DstRectValid
     if (!(flags & 0x80)) from = Rect{0, 0, static_cast<i32>(a.width), static_cast<i32>(a.height)};  // SrcRectValid
+    // The token of a swap chain that flips: the colour beside the frame {r, g, b, a}@0x1E4, which is there only where the frame
+    // is not stretched to the window, the part of the texture that is the frame@0x444, and how large to show it@0x454.
+    Rect beside{};
+    if (!(flags & 0xC1) && !whole && *gp<u32>(p + 0x168) == 2) {
+        const Rect part = intersect(*gp<Rect>(p + 0x444), from);
+        const i32 cx = *gp<i32>(p + 0x454), cy = *gp<i32>(p + 0x458);
+        if (!part.empty()) from = part;
+        if (*gp<float>(p + 0x1F0) > 0 && cx > 0 && cy > 0) beside = to, to = Rect{0, 0, cx, cy};
+    }
     auto b = std::make_shared<Bitmap>();
     b->width = static_cast<i32>(a.width);
     b->height = static_cast<i32>(a.height);
     b->dib_bits = other_bits ? reinterpret_cast<u64>(made.data()) : src->memory;
     b->dib_stride = other_bits ? static_cast<i32>(a.width * 4) : a.pitch;
     u64 h = window_dc(w, false);
-    if (auto d = dc_get(h)) put_frame(*d, to, *b, from, rgba);
+    if (auto d = dc_get(h)) {
+        put_frame(*d, to, *b, from, rgba);
+        if (beside.right > to.right || beside.bottom > to.bottom) {
+            u32 color = 0xFF;
+            for (u32 i = 0; i < 3; ++i) color = color << 8 | static_cast<u32>(std::clamp(gp<float>(p + 0x1E4)[i], 0.0f, 1.0f) * 255 + 0.5f);
+            fill(*d, {to.right, 0, beside.right, beside.bottom}, color);
+            fill(*d, {0, to.bottom, std::min(to.right, beside.right), beside.bottom}, color);
+        }
+    }
     release_dc(h);
     if (!(flags & 1)) frame_done(p, nullptr);  // a window's swap chain names its semaphore
     return st::SUCCESS;

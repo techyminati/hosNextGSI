@@ -229,6 +229,7 @@ void bury(Window* w) {
         heap_free(o->f<u64>(wnd::pExtraBytes));
         heap_free(o->pwnd);
         if (o->text_buf) heap_free(o->text_buf);
+        if (const u64 bars = o->f<u64>(wnd::pSBInfo)) heap_free(bars);
         shm_delete(o);
     }
 }
@@ -335,6 +336,9 @@ Rect default_client_rect(Window* w, const Rect& r) {
     c.left += b; c.right -= b; c.bottom -= b; c.top += b;
     if ((s & WS_CAPTION) == WS_CAPTION) c.top += dp(23);
     if (!w->child() && w->f<u64>(wnd::spmenu)) c.top += menu_bar_height(w);
+    // Bits 2 and 4 of the state, a scroll bar down and one across, stay unset: with them uxtheme draws the bars, and does not
+    // learn of a new position. All are drawn here (paint_frame).
+    if (s & (WS_VSCROLL | WS_HSCROLL)) scroll_share(w, false);
     if (s & WS_VSCROLL) {  // on the left where WS_EX_LEFTSCROLLBAR or the layout says so, if not both; r may be mirrored already
         const bool turned = w->child() && w->parent() && w->parent() != state().desktop && mirrored(w->parent());
         if (bar_on_left(w) != turned) c.left += dp(17);
@@ -476,6 +480,14 @@ void raise_window(Window* w) {
     }
 }
 
+Rect beside_maximized(Window* w, int side) {
+    if ((w->style() & (WS_CAPTION | WS_MAXIMIZE | WS_MINIMIZE)) != (WS_CAPTION | WS_MAXIMIZE) || w->view_w || w->has_shape || w->server_proc) return {};
+    const Rect work = work_area(), r = w->rect();
+    if (r.left > work.left || r.right < work.right || r.left < 0 || r.right > screen_w()) return {};
+    return side ? Rect{work.right, std::max(r.top, 0), screen_w(), std::min(r.bottom, work.bottom)}
+                : Rect{0, std::max(r.top, 0), work.left, std::min(r.bottom, work.bottom)};
+}
+
 Window* window_from_point(i32 x, i32 y, bool all) {
     auto inside = [&](const Rect& r) { return x >= r.left && y >= r.top && x < r.right && y < r.bottom; };
     Window* found = nullptr;
@@ -483,7 +495,8 @@ Window* window_from_point(i32 x, i32 y, bool all) {
     for (;;) {
         Window* hit = nullptr;
         for (Window* k = level->first_child(); k; k = k->next()) {
-            if (!k->visible() || k->destroying || !inside(k->rect())) continue;
+            if (!k->visible() || k->destroying) continue;
+            if (!inside(k->rect()) && !(level == desktop() && (inside(beside_maximized(k, 0)) || inside(beside_maximized(k, 1))))) continue;
             if (level == desktop() && !in_front_view(k)) continue;
             if (!all && level != desktop() && (k->style() & WS_DISABLED)) continue;
             if ((k->exstyle() & 0x80020) == 0x80020) continue;  // layered and transparent: mouse goes through
@@ -545,6 +558,7 @@ NTSYS(NtUserCreateWindowEx) {
         }
     }
     Window* w = new_window(k, t.tid);
+    w->f<u64>(wnd::actctx) = c.arg(16);  // the one that is active now
     // Overlapped windows always have a caption; captioned windows clip their siblings.
     if (!(style & (WS_CHILD | WS_POPUP))) style |= WS_CAPTION | WS_CLIPSIBLINGS;
     if ((style & WS_CAPTION) == WS_CAPTION || (style & WS_THICKFRAME) || (exstyle & WS_EX_DLGMODALFRAME))
@@ -920,6 +934,14 @@ void thread_gone(u32 tid) {
 
 bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy, u32 flags) {
     if (!w || w == state().desktop || w->dead) return false;
+    if (w->maximized_bare && (flags & 0x23) == 0x23 && (w->style() & (WS_MAXIMIZE | WS_CAPTION)) == (WS_MAXIMIZE | WS_CAPTION)) {
+        // It has got its caption since, as Visual Studio's window does: now it leaves the taskbar free.
+        w->maximized_bare = false;
+        const MinMaxInfo mm = min_max_info(c, w);
+        if (w->dead) return false;
+        x = mm.max_pos[0], y = mm.max_pos[1], cx = mm.max_size[0], cy = mm.max_size[1];
+        flags &= ~3u;
+    }
     u64 h = w->hwnd;
     Rect before = w->rect();
     Rect before_client = w->client();
@@ -1019,9 +1041,12 @@ bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy
     return !w->dead;
 }
 
-// Where a minimized window goes: title bars side by side at the bottom left.
+// Where a minimized window goes: out of sight where a taskbar has a button for it, else title bars side by side at the bottom left.
 static Rect minimized_place(Window* w) {
     const i32 kw = dp(160), kh = dp(28);
+    if (w->top_level())
+        for (Window* k = desktop()->first_child(); k; k = k->next())
+            if (k->cls && !k->destroying && str(k->cls->name) == u"Shell_TrayWnd") return Rect{-32000, -32000, -32000 + kw, -32000 + kh};
     i32 per_row = std::max(1, screen_w() / kw);
     for (i32 i = 0;; ++i) {
         i32 x = (i % per_row) * kw, y = screen_h() - kh * (i / per_row + 1);
@@ -1031,6 +1056,27 @@ static Rect minimized_place(Window* w) {
             if (k != w && k->visible() && (k->style() & WS_MINIMIZE) && !intersect(k->rect(), r).empty()) taken = true;
         if (!taken) return r;
     }
+}
+
+// Programs open their windows as large as suits a monitor. On a phone, above all upright and with everything drawn large, the
+// buttons of such a window are off the screen, and its edges, too: one that can be sized gets a size and a place that fit, another one a
+// place, unless it is out of sight on purpose. True if they are others.
+bool fit_screen(Window* w, Rect& r) {
+    if (!w->top_level() || (w->style() & WS_CAPTION) != WS_CAPTION || (w->exstyle() & WS_EX_TOOLWINDOW) || w->view_w) return false;
+    const Rect work = work_area();
+    if (!(w->style() & WS_THICKFRAME)) {
+        if (intersect(r, work).empty()) return false;
+        const i32 x = std::max(work.left, std::min(r.left, work.right - r.width())), y = std::max(work.top, std::min(r.top, work.bottom - r.height()));
+        if (x == r.left && y == r.top) return false;
+        r = offset(r, x - r.left, y - r.top);
+        return true;
+    }
+    const i32 edge = 2 * frame_width(w);  // most of the frame cannot be seen
+    if (r.left >= work.left - edge && r.top >= work.top - edge && r.right <= work.right + edge && r.bottom <= work.bottom + edge) return false;
+    const i32 cx = std::min(r.width(), work.width()), cy = std::min(r.height(), work.height());
+    const i32 x = std::max(work.left, std::min(r.left, work.right - cx)), y = std::max(work.top, std::min(r.top, work.bottom - cy));
+    r = Rect{x, y, x + cx, y + cy};
+    return true;
 }
 
 bool show_window(Call& c, Window* w, u32 cmd) {
@@ -1072,6 +1118,7 @@ bool show_window(Call& c, Window* w, u32 cmd) {
             MinMaxInfo mm = min_max_info(c, w);
             if (w->dead) return was;
             w->style() = (st | WS_MAXIMIZE) & ~WS_MINIMIZE;
+            w->maximized_bare = top && (st & WS_CAPTION) != WS_CAPTION && !w->view_w;
             r = Rect{mm.max_pos[0], mm.max_pos[1], mm.max_pos[0] + mm.max_size[0], mm.max_pos[1] + mm.max_size[1]};
             if (!top && w->parent()) {  // an MDI child fills its parent
                 Rect pc = w->parent()->client();
@@ -1081,7 +1128,10 @@ bool show_window(Call& c, Window* w, u32 cmd) {
         } else if (normal && (st & (WS_MINIMIZE | WS_MAXIMIZE))) {
             w->style() &= ~(WS_MINIMIZE | WS_MAXIMIZE);
             if (w->have_normal) r = w->normal;
+            fit_screen(w, r);
             flags = (flags & ~3u) | 0x20;
+        } else if (w->tell_size && !minimize && !(st & (WS_MINIMIZE | WS_MAXIMIZE)) && fit_screen(w, r)) {
+            flags &= ~3u;
         }
         if (cmd == 4 || cmd == 8 || cmd == 7 || (!top && !(w->exstyle() & 0x40 /*WS_EX_MDICHILD*/))) flags |= 0x10;
     }
@@ -1227,6 +1277,12 @@ NTSYS(NtUserGetCPD) { return call_proc_handle(c, c.arg(2), (c.arg32(1) & 2) != 0
 
 // NtUserSetWindowLongPtr / NtUserSetWindowLong(hwnd, index, value, bAnsi) -> old value
 static u64 set_window_long(Call& c, Window* w, i32 index, u64 v, bool ptr, bool ansi) {
+    // 64-bit Windows rejects SetWindowLong (non-Ptr) on pointer-sized indices so a 32-bit call
+    // cannot truncate a 64-bit WndProc or handle; 32-bit WOW64 processes use 32-bit pointers.
+    if (!ptr && !g_wow && (index == -4 || index == -6 || index == -8 || index == -21)) {
+        set_last_error(c, 1413);  // ERROR_INVALID_INDEX
+        return 0;
+    }
     u64 old = 0;
     switch (index) {
     case -4: {  // GWLP_WNDPROC

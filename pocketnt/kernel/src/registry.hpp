@@ -37,6 +37,7 @@ struct RegNode {
     u64 last_write = 0;
     bool is_volatile = false;
     bool deleted = false;
+    std::vector<std::pair<u64, u64>> later;  // from, to: records of the journal that reg_load applies
     std::u16string link;  // symbolic link target (a full registry path), if this key is a link
 };
 
@@ -74,6 +75,8 @@ NTSTATUS reg_open(const std::u16string& path, bool open_link, std::shared_ptr<Re
 NTSTATUS reg_create(const std::u16string& path, u32 options, const std::u16string& cls,
                     std::shared_ptr<RegNode>& out, bool& created);
 NTSTATUS reg_delete(RegNode& n);
+// The root of the hive that a program keeps in this file, which is made if there is none.
+NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out);
 // Whether a key is the root of the person's own registry, which is there from the start.
 bool reg_is_users(const RegNode& n);
 NTSTATUS reg_rename(RegNode& n, const std::u16string& name);

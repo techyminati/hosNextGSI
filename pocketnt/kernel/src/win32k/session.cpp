@@ -26,6 +26,8 @@
 
 namespace pn::win32k {
 
+u64 g_session_base = 0xC0000000;
+
 namespace {
 
 constexpr u64 kMagic = 0x3130534553544E50ull;
@@ -58,7 +60,7 @@ void punch_range(u64 b, u64 total, u64& a, u64& e) {
     e = align_down(b + total, kPage);
 }
 
-Root* root() { return reinterpret_cast<Root*>(kSessionBase); }
+Root* root() { return reinterpret_cast<Root*>(g_session_base); }
 
 long futex(std::atomic<u32>* w, int op, u32 val, const timespec* ts = nullptr) {
     return syscall(SYS_futex, reinterpret_cast<u32*>(w), op, val, ts, nullptr, 0);
@@ -267,7 +269,7 @@ u64 shm_alloc(u64 size) {
     if (reused) {
         r->bins[bin] = *reinterpret_cast<u64*>(b + sizeof(Block));
     } else {
-        if (r->bump + total > kSessionBase + kSessionSize) fatal("session: out of shared memory");
+        if (r->bump + total > g_session_base + kSessionSize) fatal("session: out of shared memory");
         b = r->bump;
         r->bump += total;
     }
@@ -367,22 +369,48 @@ static void launch(pid_t host, int liveness_write) {
     _exit(WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
 }
 
-static void map_session() {
-    void* p = map_at(kSessionBase, kSessionSize, PROT_READ | PROT_WRITE, MAP_SHARED, kSessionFd);
-    if (p == reinterpret_cast<void*>(kSessionBase)) return;
-    const int why = errno;
-    // Some Android has put something of its own there: say what, or nobody can tell from a log.
-    if (FILE* f = fopen("/proc/self/maps", "re")) {
-        char line[512];
-        while (fgets(line, sizeof line, f)) {
-            unsigned long long from = 0, to = 0;
-            if (sscanf(line, "%llx-%llx", &from, &to) != 2 || from >= kSessionBase + kSessionSize || to <= kSessionBase) continue;
-            line[strcspn(line, "\n")] = 0;
-            fprintf(stderr, "in the session's place: %s\n", line);
-        }
-        fclose(f);
+// The last one is for a phone that has no room below 4 GB. What was tried of 32-bit programs runs with it, too.
+constexpr u64 kPlaces[] = {0xC0000000, 0xD0000000, 0xB0000000, 0xA0000000, 0x90000000, 0x80000000, 0x1E00000000};
+
+static bool try_map_session() {
+    return map_at(g_session_base, kSessionSize, PROT_READ | PROT_WRITE, MAP_SHARED, kSessionFd) != MAP_FAILED;
+}
+
+// What is in the way, or nobody can tell from a log.
+static void say_whats_there() {
+    FILE* f = fopen("/proc/self/maps", "re");
+    if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        unsigned long long from = 0, to = 0;
+        if (sscanf(line, "%llx-%llx", &from, &to) != 2 || from >= g_session_base + kSessionSize || to <= g_session_base) continue;
+        line[strcspn(line, "\n")] = 0;
+        fprintf(stderr, "in the session's place: %s\n", line);
+    }
+    fclose(f);
+}
+
+// The first process of a session: takes a place that is free.
+static void place_session() {
+    const char* wanted = getenv("POCKETNT_SESSION_AT");  // for tests
+    const u64 first = wanted ? strtoull(wanted, nullptr, 16) : 0;
+    int why = 0;
+    for (u64 at : kPlaces) {
+        if (first && at != first) continue;
+        g_session_base = at;
+        if (try_map_session()) return;
+        why = errno;
+        say_whats_there();
     }
     fatal("cannot map the session: %s", strerror(why));
+}
+
+static void join_session(const char* at) {
+    g_session_base = strtoull(at, nullptr, 16);
+    if (try_map_session()) return;
+    const int why = errno;
+    say_whats_there();
+    fatal("cannot map the session at %s: %s", at, strerror(why));
 }
 
 static void keep_as(int fd, int want) {
@@ -394,7 +422,7 @@ static void keep_as(int fd, int want) {
 void session_init(int w, int h, const std::string& socket, const std::vector<std::string>& kernel_args) {
     const char* joined = getenv("POCKETNT_SESSION");
     if (joined && fcntl(kSessionFd, F_GETFD) >= 0) {
-        map_session();
+        join_session(joined);
         if (root()->magic == kMagic) return;
         fatal("the session's memory is not ours");
     }
@@ -412,12 +440,14 @@ void session_init(int w, int h, const std::string& socket, const std::vector<std
     keep_as(fd, kTimeFd);
     float whole = 1;
     pwrite(kSoundFd, &whole, sizeof whole, offsetof(sound::Shared, gain));
-    map_session();
+    place_session();
     Root* r = root();
-    r->bump = align_up(kSessionBase + sizeof(Root), kPage);
+    r->bump = align_up(g_session_base + sizeof(Root), kPage);
     getentropy(&r->id, sizeof r->id);
     r->magic = kMagic;
-    setenv("POCKETNT_SESSION", "1", 1);
+    char at[24];
+    snprintf(at, sizeof at, "%llx", static_cast<unsigned long long>(g_session_base));
+    setenv("POCKETNT_SESSION", at, 1);
     display_init(w, h);
     zygote_start();
 
@@ -446,8 +476,8 @@ void session_init(int w, int h, const std::string& socket, const std::vector<std
 }
 
 void session_register() {
-    u64 base = kSessionBase;
-    munmap(reinterpret_cast<void*>(kSessionBase), kSessionSize);
+    u64 base = g_session_base;
+    munmap(reinterpret_cast<void*>(g_session_base), kSessionSize);
     NTSTATUS s = AddressSpace::get().map_view(base, kSessionSize, MEM_MAPPED, PAGE_READWRITE, kSessionFd, 0, true, nullptr);
     if (!nt_success(s)) fatal("cannot map the session into the address space (0x%x)", s);
 }

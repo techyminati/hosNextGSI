@@ -205,7 +205,7 @@ static bool find_entry(const std::string& dir, const struct stat& sb, const std:
 }
 
 static bool device_name(const std::u16string& name, std::u16string& dev) {
-    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntAndroid"};
+    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntAndroid", u"FltMgr"};
     for (auto* d : devs) {
         if (ieq(name, d)) {
             dev = d;
@@ -303,6 +303,13 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
         i = j;
     }
 
+    // Windows' sxs.dll installs assemblies with a service that is not here: who loads it gets ours (driver/sxs), which
+    // passes the rest on to it, by the name pntsxs1.dll.
+    const bool system = drive == u'C' && comps.size() == 3 && (ieq(comps[1], u"System32") || ieq(comps[1], u"SysWOW64"));
+    const bool windows_own = system && ieq(comps[2], u"pntsxs1.dll");
+    if (windows_own) comps[2] = u"sxs.dll";
+    const bool sxs = system && ieq(comps[2], u"sxs.dll");
+
     // Let the host walk the whole path once when the spelling matches. On a miss
     // we still need to resolve case and distinguish a missing leaf from a missing parent.
     std::string cur = volume->host == "/" && !comps.empty() ? "" : volume->host;
@@ -367,6 +374,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
             redirect(ours);
         }
     }
+    if (sxs && !windows_own) redirect(cur.substr(0, cur.rfind('/') + 1) + (g_ec && ieq(comps[1], u"System32") ? "pntsxs64.dll" : "pntsxs.dll"));
     // The Windows Update Agent ends the program that asks it if its other files are missing, as in a root made before 0.2.6:
     // there, there is no such agent, which programs take for an answer.
     struct stat agent;

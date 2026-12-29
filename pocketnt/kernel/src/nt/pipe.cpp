@@ -112,6 +112,48 @@ bool address_taken(const std::string& name) {
     return s < 0 && errno == EADDRINUSE;
 }
 
+// The names of the session's pipes, for who lists them: an address has only a hash of one. A name stays when its pipe is gone, until
+// its place is needed.
+struct PipeNames {
+    win32k::ShmLock lock;
+    u32 count = 0;
+    struct Name {
+        u16 length;
+        char16_t text[256];
+    } names[512];
+};
+
+u32 instances(const std::u16string& name) {
+    const std::string base = address_base(name);
+    u32 n = 0;
+    for (u32 i = 0, missing = 0; i < kMaxInstances && missing < 4; ++i) address_taken(base + std::to_string(i)) ? (++n, missing = 0) : ++missing;
+    return n;
+}
+
+void remember_name(const std::u16string& name) {
+    if (name.empty() || name.size() > 256) return;
+    PipeNames& all = win32k::shared_state<PipeNames>(win32k::SLOT_PIPES);
+    const std::u16string up = upcase(name);
+    all.lock.lock();
+    const auto text = [&](u32 i) { return std::u16string(all.names[i].text, all.names[i].length); };
+    u32 at = 0;
+    while (at < all.count && (all.names[at].length != name.size() || upcase(text(at)) != up)) ++at;
+    if (at < all.count && instances(name) > 1) {  // it stays as its first instance has it
+        all.lock.unlock();
+        return;
+    }
+    if (at == std::size(all.names)) {
+        at = 0;
+        while (at < all.count && instances(text(at))) ++at;
+    }
+    if (at < std::size(all.names)) {
+        std::memcpy(all.names[at].text, name.data(), name.size() * 2);
+        all.names[at].length = static_cast<u16>(name.size());
+        all.count = std::max(all.count, at + 1);
+    }
+    all.lock.unlock();
+}
+
 void size_buffers(int fd, bool messages) {
     if (!messages) return;  // a message has to fit
     int n = 1 << 20;
@@ -228,7 +270,87 @@ long next_message(int fd) {
     }
 }
 
-bool read_once(File& f, u64 buf, u32 len, NTSTATUS& s, u64& info) {
+// ---- long writes --------------------------------------------------------------------------
+// On Windows all of what one call writes is there for a reader at once, however much it is, and programs rely on it: they read a
+// length and then take what one more call gives for the whole. A Linux socket gets long data in pieces. So who writes some says so
+// here, and a reader that got less than it wants waits for the rest.
+
+struct PipeWrites {
+    struct Slot {
+        std::atomic<i32> pid;  // of the host; 0: free
+        std::atomic<u64> pipe;
+    } slot[256];
+};
+constexpr u32 kOnePiece = 2048;  // Linux does not split what is this short
+
+PipeWrites& pipe_writes() { return win32k::shared_state<PipeWrites>(win32k::SLOT_PIPE_WRITES); }
+
+// A connection and its direction, the same number at both ends. 0 for an anonymous pipe.
+u64 direction_of(const File& f, bool writes) {
+    sockaddr_un a;
+    socklen_t n = sizeof a;
+    const bool server = f.pipe != nullptr;
+    if ((server ? ::getsockname : ::getpeername)(f.fd, reinterpret_cast<sockaddr*>(&a), &n) != 0) return 0;
+    const size_t head = offsetof(sockaddr_un, sun_path);
+    if (n <= head + 1) return 0;
+    u64 h = 0xCBF29CE484222325;
+    for (size_t i = 1; i < n - head; ++i) h = (h ^ static_cast<u8>(a.sun_path[i])) * 0x100000001B3;
+    return (h << 1 | (server == writes)) | u64{1} << 63;
+}
+
+class LongWrite {
+public:
+    LongWrite(const File& f, u32 len) {
+        const u64 pipe = len > kOnePiece && !f.messages ? direction_of(f, true) : 0;
+        if (!pipe) return;
+        for (auto& s : pipe_writes().slot) {
+            i32 old = s.pid.load();
+            if (old && (::kill(old, 0) == 0 || errno == EPERM)) continue;
+            if (!s.pid.compare_exchange_strong(old, getpid())) continue;
+            s.pipe.store(pipe);
+            mine_ = &s;
+            return;
+        }
+    }
+    ~LongWrite() {
+        if (!mine_) return;
+        mine_->pipe.store(0);
+        mine_->pid.store(0);
+    }
+    LongWrite(const LongWrite&) = delete;
+    LongWrite& operator=(const LongWrite&) = delete;
+
+private:
+    PipeWrites::Slot* mine_ = nullptr;
+};
+
+// Whether somebody is at it. Not for the network thread if it is this process: it would wait for itself.
+bool being_written(u64 pipe, bool sync) {
+    for (auto& s : pipe_writes().slot)
+        if (s.pipe.load() == pipe) {
+            const i32 pid = s.pid.load();
+            if (pid && (sync || pid != getpid())) return true;
+        }
+    return false;
+}
+
+void rest_of_write(File& f, u64 buf, u32 len, u64& got, bool sync) {
+    const u64 pipe = direction_of(f, false);
+    // The writer runs: whenever the socket is full there is something to read. The limit is for one that was stopped or killed.
+    for (int idle = 0; pipe && got < len && idle < 100;) {
+        const bool more = being_written(pipe, sync);  // looked at first: what was written before it ended is there
+        const ssize_t n = ::recv(f.fd, gp<void>(buf + got), len - got, MSG_DONTWAIT);
+        if (n > 0) {
+            got += static_cast<u64>(n), idle = 0;
+            continue;
+        }
+        if (n == 0 || !more) return;
+        pollfd p{f.fd, POLLIN, 0};
+        if (::poll(&p, 1, 1) == 0) ++idle;
+    }
+}
+
+bool read_once(File& f, u64 buf, u32 len, NTSTATUS& s, u64& info, bool sync) {
     std::lock_guard lk(f.mu);
     s = st::SUCCESS;
     if (!f.rest.empty()) {
@@ -263,6 +385,7 @@ bool read_once(File& f, u64 buf, u32 len, NTSTATUS& s, u64& info) {
         if (n < 0 && errno == EAGAIN) return false;
         if (n <= 0) s = n < 0 && errno == EFAULT ? st::ACCESS_VIOLATION : PIPE_IS_BROKEN;
         else info = static_cast<u64>(n);
+        if (info && info < len && !f.messages) rest_of_write(f, buf, len, info, sync);
         return true;
     }
 }
@@ -291,6 +414,17 @@ NTSTATUS finish_now(Call& c, const std::shared_ptr<File>& f, NTSTATUS s, u64 inf
 }
 
 }  // namespace
+
+std::vector<std::pair<std::u16string, u32>> pipe_list() {
+    PipeNames& all = win32k::shared_state<PipeNames>(win32k::SLOT_PIPES);
+    std::vector<std::pair<std::u16string, u32>> found;
+    all.lock.lock();
+    for (u32 i = 0; i < all.count; ++i) found.push_back({std::u16string(all.names[i].text, all.names[i].length), 0});
+    all.lock.unlock();
+    for (auto& [name, n] : found) n = instances(name);
+    std::erase_if(found, [](const auto& p) { return !p.second; });
+    return found;
+}
 
 NTSTATUS pipe_open(const std::u16string& name, u32 access, u32 options, std::shared_ptr<File>& out) {
     if (name.empty()) {  // the file system root, which CreatePipe creates its pipe relative to
@@ -396,6 +530,8 @@ NTSYS(NtCreateNamedPipeFile) {
             inst->state = PipeState::Disconnected;
         }
         if (fd < 0) return st::INSUFFICIENT_RESOURCES;
+        remember_name(name);
+        pipe_writes();  // made here, before anybody needs it under a lock
     }
     auto f = pipe_file(fd, name, c.arg32(6), messages);
     f->read_messages = c.arg32(8) & 1;
@@ -414,13 +550,13 @@ NTSTATUS pipe_read(Call& c, const std::shared_ptr<File>& f, u64 buf, u32 len) {
     NTSTATUS s = st::SUCCESS;
     u64 info = 0;
     if (f->synchronous()) {
-        while (!read_once(*f, buf, len, s, info)) wait_ready(f->fd, POLLIN);
+        while (!read_once(*f, buf, len, s, info, true)) wait_ready(f->fd, POLLIN);
         return finish_now(c, f, s, info);
     }
     return submit_io(c, f, POLLIN, [w = std::weak_ptr<File>(f), buf, len](NTSTATUS& rs, u64& ri, NTSTATUS end) {
         auto file = w.lock();
         if (end || !file) return rs = end ? end : 0xC0000120, true;
-        return read_once(*file, buf, len, rs, ri);
+        return read_once(*file, buf, len, rs, ri, false);
     });
 }
 
@@ -430,15 +566,23 @@ NTSTATUS pipe_write(Call& c, const std::shared_ptr<File>& f, u64 buf, u32 len) {
     if (f->synchronous()) {
         NTSTATUS s = st::SUCCESS;
         u64 sent = 0;
+        const LongWrite here(*f, len);
         while (!write_once(*f, buf, len, sent, s)) wait_ready(f->fd, POLLOUT);
         return finish_now(c, f, s, sent);
     }
-    return submit_io(c, f, POLLOUT, [w = std::weak_ptr<File>(f), buf, len, sent = u64{0}](NTSTATUS& rs, u64& ri, NTSTATUS end) mutable {
+    return submit_io(c, f, POLLOUT, [w = std::weak_ptr<File>(f), buf, len, sent = u64{0}, here = std::make_shared<LongWrite>(*f, len)](NTSTATUS& rs, u64& ri, NTSTATUS end) mutable {
         auto file = w.lock();
         bool ok = end || !file ? (rs = end ? end : 0xC0000120, true) : write_once(*file, buf, len, sent, rs);
         ri = sent;
+        if (ok) here.reset();
         return ok;
     });
+}
+
+std::u16string pipe_name(const File& f) {
+    const std::u16string_view root = kRoot, all = f.nt_path;
+    if (!all.starts_with(root) || all.substr(root.size()).starts_with(u"Anonymous.")) return u"\\";
+    return std::u16string(all.substr(root.size() - 1));
 }
 
 std::string pipe_encode(const File& f, int& channel) {
@@ -457,7 +601,7 @@ std::string pipe_encode(const File& f, int& channel) {
             channel = sv[1];
         }
     }
-    return std::string(head, 3) + server + '\n' + f.rest;
+    return std::string(head, 3) + server + '\n' + narrow(f.nt_path) + '\n' + f.rest;
 }
 
 void pipe_decode(File& f, const std::string& s) {
@@ -481,7 +625,12 @@ void pipe_decode(File& f, const std::string& s) {
     attach_endpoint(f, f.fd);
     f.messages = s[1] == '1';
     f.read_messages = s[2] == '1';
-    if (end != std::string::npos) f.rest = s.substr(end + 1);
+    if (end == std::string::npos) return;
+    const size_t name = end + 1;
+    end = s.find('\n', name);
+    if (end == std::string::npos) return;
+    f.nt_path = widen(s.substr(name, end - name));  // some ask for the name of a pipe that they were given
+    f.rest = s.substr(end + 1);
 }
 
 bool pipe_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written, NTSTATUS& s) {
@@ -649,13 +798,13 @@ NTSTATUS pipe_fsctl(Call& c, const std::shared_ptr<File>& file, u32 code, u64 in
             if (!nt_success(s)) return s;
             completed = true;
             if (f.synchronous()) {
-                while (!read_once(f, out, out_len, s, info)) wait_ready(f.fd, POLLIN);
+                while (!read_once(f, out, out_len, s, info, true)) wait_ready(f.fd, POLLIN);
                 return finish_now(c, file, s, info);
             }
             return submit_io(c, file, POLLIN, [w = std::weak_ptr<File>(file), out, out_len](NTSTATUS& rs, u64& ri, NTSTATUS end) {
                 auto p = w.lock();
                 if (end || !p) return rs = end ? end : 0xC0000120, true;
-                return read_once(*p, out, out_len, rs, ri);
+                return read_once(*p, out, out_len, rs, ri, false);
             });
         }
         case FSCTL_PIPE_WAIT: return wait_for_instance(in, in_len);

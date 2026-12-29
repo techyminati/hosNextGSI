@@ -134,6 +134,158 @@ static u64 idle_within(u32 cpu, u64 idle, u64 up) {
     return s.sum;
 }
 
+namespace {
+
+struct FreqPolicy {
+    u64 mask = 0;
+    std::string dir;
+};
+
+u64 parse_cpu_mask(const std::string& text) {
+    u64 mask = 0;
+    for (size_t at = 0; at < text.size();) {
+        char* end = nullptr;
+        unsigned long a = std::strtoul(text.c_str() + at, &end, 10);
+        if (end == text.c_str() + at) break;
+        unsigned long b = a;
+        if (*end == '-') b = std::strtoul(end + 1, &end, 10);
+        if (a <= 63) {
+            b = std::min<unsigned long>(b, 63);
+            for (unsigned long i = a; i <= b; ++i) mask |= 1ull << i;
+        }
+        while (*end == ',' || *end == ' ') ++end;
+        at = static_cast<size_t>(end - text.c_str());
+    }
+    return mask;
+}
+
+const std::vector<FreqPolicy>& freq_policies() {
+    static const std::vector<FreqPolicy> all = [] {
+        std::vector<FreqPolicy> out;
+        if (DIR* d = opendir("/sys/devices/system/cpu/cpufreq")) {
+            while (dirent* e = readdir(d)) {
+                if (std::strncmp(e->d_name, "policy", 6) != 0) continue;
+                FreqPolicy p;
+                p.dir = std::string("/sys/devices/system/cpu/cpufreq/") + e->d_name + "/";
+                for (const char* f : {"related_cpus", "affected_cpus", "cpus"}) {
+                    p.mask = parse_cpu_mask(slurp((p.dir + f).c_str()));
+                    if (p.mask) break;
+                }
+                if (p.mask) out.push_back(std::move(p));
+            }
+            closedir(d);
+        }
+        return out;
+    }();
+    return all;
+}
+
+std::string cpu_freq_attr(u32 cpu, const char* name) {
+    std::string path = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cpufreq/" + name;
+    std::string v = slurp(path.c_str());
+    if (!v.empty()) return v;
+    for (const FreqPolicy& p : freq_policies())
+        if (cpu < 64 && (p.mask >> cpu & 1)) {
+            v = slurp((p.dir + name).c_str());
+            if (!v.empty()) return v;
+        }
+    return {};
+}
+
+u32 khz_to_mhz(const std::string& s) {
+    return static_cast<u32>(std::strtoul(s.c_str(), nullptr, 10) / 1000);
+}
+
+// Android's cpufreq files are cumulative time per clock. Their deltas give the average
+// clock of the last interval, which is what a frequency display wants.
+u32 current_from_time_in_state(u32 cpu) {
+    std::string text = cpu_freq_attr(cpu, "stats/time_in_state");
+    if (text.empty()) return 0;
+    struct Sample {
+        std::vector<std::pair<u32, u64>> states;
+    };
+    static std::mutex mu;
+    static std::map<u32, Sample> last;
+    std::vector<std::pair<u32, u64>> states;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        unsigned long long khz = 0, time = 0;
+        if (std::sscanf(text.c_str() + at, "%llu %llu", &khz, &time) == 2 && khz)
+            states.emplace_back(static_cast<u32>(khz / 1000), time);
+        at = end + 1;
+    }
+    if (states.empty()) return 0;
+    std::lock_guard lk(mu);
+    Sample& s = last[cpu];
+    u32 result = 0;
+    if (!s.states.empty() && s.states.size() == states.size()) {
+        u64 total = 0, weighted = 0;
+        for (size_t i = 0; i < states.size(); ++i) {
+            if (states[i].first != s.states[i].first || states[i].second < s.states[i].second) continue;
+            const u64 d = states[i].second - s.states[i].second;
+            total += d;
+            weighted += d * states[i].first;
+        }
+        if (total) result = static_cast<u32>((weighted + total / 2) / total);
+    }
+    s.states = std::move(states);
+    return result;
+}
+
+}  // namespace
+
+u32 host_cpu_cur_mhz(u32 i) {
+    u32 mhz = khz_to_mhz(cpu_freq_attr(i, "scaling_cur_freq"));
+    if (!mhz) mhz = khz_to_mhz(cpu_freq_attr(i, "cpuinfo_cur_freq"));
+    if (!mhz) mhz = current_from_time_in_state(i);
+    if (mhz) return mhz;
+    // x86 Linux often keeps the clock only in /proc/cpuinfo.
+    std::string info = slurp("/proc/cpuinfo");
+    u32 seen = 0;
+    for (size_t at = 0; at < info.size();) {
+        size_t end = info.find('\n', at);
+        if (end == std::string::npos) end = info.size();
+        std::string line = info.substr(at, end - at);
+        at = end + 1;
+        if (line.rfind("processor", 0) == 0) ++seen;
+        auto p = line.find("cpu MHz");
+        if (p == std::string::npos) continue;
+        auto colon = line.find(':', p);
+        if (colon == std::string::npos) continue;
+        const double value = std::strtod(line.c_str() + colon + 1, nullptr);
+        if (seen - 1 == i && value > 0) return static_cast<u32>(value + 0.5);
+    }
+    return 0;
+}
+
+u32 host_cpu_max_mhz(u32 i) {
+    u32 mhz = khz_to_mhz(cpu_freq_attr(i, "cpuinfo_max_freq"));
+    if (!mhz) mhz = khz_to_mhz(cpu_freq_attr(i, "scaling_max_freq"));
+    if (!mhz) {
+        // The highest frequency in the driver's state table is the maximum it offers.
+        std::string text = cpu_freq_attr(i, "stats/time_in_state");
+        for (size_t at = 0; at < text.size();) {
+            size_t end = text.find('\n', at);
+            if (end == std::string::npos) end = text.size();
+            u32 khz = static_cast<u32>(std::strtoul(text.c_str() + at, nullptr, 10));
+            if (khz / 1000 > mhz) mhz = khz / 1000;
+            at = end + 1;
+        }
+    }
+    if (!mhz) {
+        std::string list = cpu_freq_attr(i, "scaling_available_frequencies");
+        for (size_t at = 0; at < list.size();) {
+            char* end = nullptr;
+            u32 khz = static_cast<u32>(std::strtoul(list.c_str() + at, &end, 10));
+            if (end == list.c_str() + at) break;
+            if (khz / 1000 > mhz) mhz = khz / 1000;
+            at = static_cast<size_t>(end - list.c_str());
+        }
+    }
+    return mhz;
+}
+
 std::vector<CpuTimes> cpu_times() {
     std::vector<CpuTimes> out(g_config.cpus);
     std::string stat = slurp("/proc/stat");
@@ -169,8 +321,8 @@ std::vector<CpuTimes> cpu_times() {
                 t.idle = up - t.user - t.kernel;
             }
         }
-        t.mhz = static_cast<u32>(strtoul(slurpf("/sys/devices/system/cpu/cpu%u/cpufreq/scaling_cur_freq", i).c_str(), nullptr, 10) / 1000);
-        t.max_mhz = static_cast<u32>(strtoul(slurpf("/sys/devices/system/cpu/cpu%u/cpufreq/cpuinfo_max_freq", i).c_str(), nullptr, 10) / 1000);
+        t.mhz = host_cpu_cur_mhz(i);
+        t.max_mhz = host_cpu_max_mhz(i);
         if (!t.max_mhz) t.max_mhz = 2000;
         if (!t.mhz) t.mhz = t.max_mhz;
     }
@@ -261,23 +413,6 @@ std::vector<int> host_thread_ids(int host_pid) {
         closedir(d);
     }
     return out;
-}
-
-// Linux CPU capacity ranks unlike cores independently of their current clock.
-std::vector<u8> cpu_classes(u32 n) {
-    std::vector<u32> capacities(n);
-    std::vector<u8> result(n);
-    for (u32 i = 0; i < n; ++i) {
-        auto value = slurpf("/sys/devices/system/cpu/cpu%u/cpu_capacity", i);
-        capacities[i] = static_cast<u32>(std::strtoul(value.c_str(), nullptr, 10));
-        if (!capacities[i]) return result;  // Do not rank cores using incomplete data.
-    }
-    auto ranks = capacities;
-    std::sort(ranks.begin(), ranks.end());
-    ranks.erase(std::unique(ranks.begin(), ranks.end()), ranks.end());
-    for (u32 i = 0; i < n; ++i)
-        result[i] = static_cast<u8>(std::lower_bound(ranks.begin(), ranks.end(), capacities[i]) - ranks.begin());
-    return result;
 }
 
 static u64 pages_bytes(int key) {

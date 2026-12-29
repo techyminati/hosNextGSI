@@ -28,6 +28,7 @@ struct Process : Object {
     u8 protection = 0;  // PS_PROTECTION
     u64 image_base = 0;
     std::u16string image_path;  // NT path of the main image
+    u64 image_dev = 0, image_ino = 0;  // which file of the host's that is, whatever it is called by now
     std::atomic<u64> exiting{0};  // the thread that ends the process; the others are stopped
     u32 exit_status = st::PENDING;
     // A child process: another host process running its own kernel (see spawn.hpp).
@@ -92,6 +93,8 @@ struct Thread : Object {
     // For Windows' translator: this thread may write to translated code, and what the kernel wrote to for it (trap.cpp).
     bool writes_code = false;
     std::vector<u64> wrote_code;
+    // How often the system call it is in read or wrote where the program has no memory (see pass_over in trap.cpp).
+    u32 bad_pointer = 0;
     std::shared_ptr<Object> token;  // set while it impersonates
     std::shared_ptr<Process> remote;  // the initial thread of a child process
     bool remote_started = false;

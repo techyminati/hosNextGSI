@@ -314,11 +314,14 @@ using Clock = std::chrono::steady_clock;
 
 // Converts an NT timeout (NULL = infinite, negative = relative, positive = absolute) to a
 // deadline. Returns false for an infinite wait.
-static bool deadline_of(u64 timeout_ptr, Clock::time_point& out) {
+// SleepEx(INFINITE) asks for the most negative number there is: in nanoseconds it became 0, and the thread that
+// .NET keeps for its timers spun. What is longer than a hundred years is a hundred years.
+bool deadline_of(u64 timeout_ptr, Clock::time_point& out) {
     if (!timeout_ptr) return false;
+    constexpr int64_t longest = 864000000000ll * 36500;
     int64_t t = *gp<int64_t>(timeout_ptr);
-    int64_t rel_100ns = t < 0 ? -t : std::max<int64_t>(0, t - static_cast<int64_t>(system_time_100ns()));
-    out = Clock::now() + std::chrono::nanoseconds(rel_100ns * 100);
+    int64_t rel_100ns = t < 0 ? -std::max(t, -longest) : std::max<int64_t>(0, t - static_cast<int64_t>(system_time_100ns()));
+    out = Clock::now() + std::chrono::nanoseconds(std::min(rel_100ns, longest) * 100);
     return true;
 }
 
@@ -341,7 +344,7 @@ static std::shared_ptr<Object> wait_object(u64 h, NTSTATUS& s) {
     return o;
 }
 
-static NTSTATUS wait_objects(Call& c, std::vector<std::shared_ptr<Object>>& objs, bool all, bool alertable,
+static NTSTATUS wait_objects(Call& c, const std::vector<std::shared_ptr<Object>>& objs, bool all, bool alertable,
                              u64 timeout_ptr, bool poll = false) {
     Clock::time_point deadline;
     bool timed = deadline_of(timeout_ptr, deadline);
@@ -395,15 +398,20 @@ static NTSTATUS wait_objects(Call& c, std::vector<std::shared_ptr<Object>>& objs
     }
 }
 
-NTSTATUS poll_objects(Call& c, const u64* hs, u32 n, bool all, bool alertable) {
-    std::vector<std::shared_ptr<Object>> v;
+bool resolve_wait_objects(const u64* hs, u32 n, std::vector<std::shared_ptr<Object>>& out) {
+    out.clear();
+    out.reserve(n);
     for (u32 i = 0; i < n; ++i) {
         NTSTATUS s;
         auto o = wait_object(hs[i], s);
-        if (!o) return 0xFFFFFFFF;  // WAIT_FAILED
-        v.push_back(o);
+        if (!o) return false;
+        out.push_back(std::move(o));
     }
-    return wait_objects(c, v, all, alertable, 0, true);
+    return true;
+}
+
+NTSTATUS poll_objects(Call& c, const std::vector<std::shared_ptr<Object>>& objs, bool all, bool alertable) {
+    return wait_objects(c, objs, all, alertable, 0, true);
 }
 
 NTSYS(NtWaitForSingleObject) {

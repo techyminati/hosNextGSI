@@ -79,6 +79,9 @@ int spawn_child(const std::vector<int>& fds);
 // Starts the process with the Vulkan driver, with these as its descriptors 0, 1 and 2.
 bool gpu_available();
 int spawn_gpu(const std::vector<int>& fds);
+// Runs pntgpu --info, which asks the Vulkan driver what the phone's GPU is and writes it to
+// descriptor 1 before ending. `fds` are its descriptors 0, 1 and 2.
+int spawn_gpu_info(const std::vector<int>& fds);
 // Starts the Vulkan ICD daemon (pntvk) for Windows Vulkan programs.
 bool vulkan_available();
 int spawn_vulkan(const std::vector<int>& fds);

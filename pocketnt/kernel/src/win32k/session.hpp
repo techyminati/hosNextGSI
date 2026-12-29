@@ -35,11 +35,12 @@ void post_dispatch(u64 window);
 
 // ---- shared memory ------------------------------------------------------------------------
 
-// In the gap between the kernel (--image-base) and the shared images (kSharedLow in image.cpp). Not further up: with 39 bits
-// of addresses, browsers need the whole of it for blocks of 64 GB.
-constexpr u64 kSessionBase = 0xC0000000ull;
+// Below 4 GB, since 32-bit programs read it too. Some Android has something of its own there, so the first process looks for
+// a free place (session.cpp), and the others are told which. Not far up: with 39 bits of addresses, browsers need the whole
+// of it for blocks of 64 GB.
+extern u64 g_session_base;
 constexpr u64 kSessionSize = 768ull << 20;
-inline bool in_session(u64 p) { return p >= kSessionBase && p < kSessionBase + kSessionSize; }
+inline bool in_session(u64 p) { return p >= g_session_base && p < g_session_base + kSessionSize; }
 
 u64 shm_alloc(u64 size);  // zeroed, 16-byte aligned; whole pages for large blocks
 void shm_free(u64 p);     // ignores what shm_alloc did not return
@@ -125,7 +126,7 @@ enum Slot {
     SLOT_SHARED, SLOT_USER_ATOMS, SLOT_GLOBAL_ATOMS, SLOT_CLASSES, SLOT_WINDOWS, SLOT_QUEUES, SLOT_MENUS,
     SLOT_CURSORS, SLOT_INPUT, SLOT_CARET, SLOT_ACCELS, SLOT_SCROLL, SLOT_CLIPBOARD, SLOT_DISPLAY, SLOT_HOOKS, SLOT_MSGMAPS,
     SLOT_SOCKETS, SLOT_KE, SLOT_ALPC, SLOT_REGISTRY, SLOT_LOGONS, SLOT_SESSION_DIBS, SLOT_API_HOOK, SLOT_PROC_HANDLES,
-    SLOT_WNF, SLOT_WINDOW_HOOKS,
+    SLOT_WNF, SLOT_WINDOW_HOOKS, SLOT_GPU_INFO, SLOT_PIPES, SLOT_PIPE_WRITES,
     SLOT_COUNT = 32,
 };
 u64& session_slot(int i);

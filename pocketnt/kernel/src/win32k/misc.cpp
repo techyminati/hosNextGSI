@@ -111,6 +111,7 @@ NTSYS(NtUserCloseDesktop) { return close_place(c.arg(0), false); }
 // Windows shows a ghost in place of one that no longer answers. There are none here.
 NTSYS(NtUserHungWindowFromGhostWindow) { return 0; }
 NTSYS(NtUserGhostWindowFromHungWindow) { return 0; }
+NTSYS(NtUserDisableProcessWindowsGhosting) { return 1; }  // so this has always been done
 
 // NtUserBuildNameList(hwinsta, size, NAMELIST* {bytes, count, names, each with its end}, *bytes needed):
 // the desktops of a window station, or with none, the window stations
@@ -276,7 +277,10 @@ NTSYS(NtUserTransformRect) { return 1; }
 NTSYS(NtUserTransformPoint) { return 1; }
 
 // NtUserGetGuiResources(hProcess, uiFlags) -> handle count
-NTSYS(NtUserGetGuiResources) { return 0; }
+NTSYS(NtUserGetGuiResources) {
+    const u32 what = c.arg32(1);
+    return (what == 0 || what == 2) && c.arg(0) == ~u64{0} ? gdi_count() : 0;  // GR_GDIOBJECTS, and its peak: of the caller
+}
 
 // Get/SetProcessDefaultLayout: how windows without a parent or owner are laid out, LAYOUT_RTL 1
 u32 g_default_layout = 0;
@@ -373,6 +377,19 @@ NTSYS(NtUserGetProp2) {
     if (!nt_success(atom_find(global_atoms(), name, atom))) return 0;
     auto it = w->props.find(atom);
     return it == w->props.end() ? 0 : it->second;
+}
+
+// NtUserBuildPropList(hwnd, count, {data, atom}[], ULONG* there): EnumProps
+NTSYS(NtUserBuildPropList) {
+    Window* w = window(c.arg(0));
+    if (!w) return st::INVALID_HANDLE;
+    const u32 there = static_cast<u32>(w->props.size());
+    if (c.arg(3)) *gp<u32>(c.arg(3)) = there;
+    if (c.arg32(1) < there) return st::BUFFER_TOO_SMALL;
+    struct Item { u64 data; u16 atom, pad[3]; };
+    Item* to = gp<Item>(c.arg(2));
+    for (const auto& [atom, data] : w->props) *to++ = {data, atom, {}};
+    return st::SUCCESS;
 }
 
 // NtUserRemoveProp(hwnd, atom) -> the data
@@ -915,15 +932,28 @@ NTSYS(NtUserSetGestureConfig) { return 1; }
 NTSYS(NtUserPhysicalToLogicalDpiPointForWindow) { return window(c.arg(0)) != nullptr; }
 NTSYS(NtUserLogicalToPhysicalDpiPointForWindow) { return window(c.arg(0)) != nullptr; }
 NTSYS(NtUserCompositionInputSinkLuidFromPoint) { return 0; }  // there are none
-NTSYS(NtUserSetWindowCompositionAttribute) { return 1; }
-// NtUserGetWindowCompositionAttribute(hwnd, {u32 attribute; void* data@8; u64 size@0x10}): 1 is whether
+// NtUserSetWindowCompositionAttribute(hwnd, {as below}): 26 is a BOOL for a dark caption. dwmapi's DWMWA_USE_IMMERSIVE_DARK_MODE comes here too.
+NTSYS(NtUserSetWindowCompositionAttribute) {
+    Window* w = window(c.arg(0));
+    if (!w || !c.arg(1)) return 0;
+    const u32 what = *gp<u32>(c.arg(1));
+    const u64 data = *gp<u64>(c.arg(1) + 8), size = *gp<u32>(c.arg(1) + 0x10);
+    PN_TRACE("[win32k] window %llx: composition attribute %u", static_cast<unsigned long long>(w->hwnd), what);
+    if (what == 26 && data && size >= 4 && w->dark != (*gp<u32>(data) != 0)) {
+        w->dark = !w->dark;
+        redraw_title(w);
+        damage(w);
+    }
+    return 1;
+}
+// NtUserGetWindowCompositionAttribute(hwnd, {u32 attribute; void* data@8; u32 size@0x10, with anything behind it}): 1 is whether
 // the frame is drawn for the program, which it is; 5 where the caption buttons are, in the window; 8 is
 // where the visible frame is on the screen; the rest are at their defaults.
 NTSYS(NtUserGetWindowCompositionAttribute) {
     Window* w = window(c.arg(0));
     if (!w || !c.arg(1)) return 0;
     u32 what = *gp<u32>(c.arg(1));
-    u64 data = *gp<u64>(c.arg(1) + 8), size = *gp<u64>(c.arg(1) + 0x10);
+    u64 data = *gp<u64>(c.arg(1) + 8), size = *gp<u32>(c.arg(1) + 0x10);
     if (!data || size < 4 || size > 0x1000) return 0;
     std::memset(gp<void>(data), 0, size);
     if (what == 1) *gp<u32>(data) = 1;

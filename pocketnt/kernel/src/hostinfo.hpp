@@ -37,11 +37,13 @@ enum HostField : u32 {
     HP_ALL = HP_STAT | HP_STATUS | HP_IO | HP_FDS | HP_THREADS,
 };
 
+// Current and maximum clock of one logical processor in MHz, 0 when sysfs does not say.
+u32 host_cpu_cur_mhz(u32 cpu);
+u32 host_cpu_max_mhz(u32 cpu);
+
 bool host_process(int host_pid, HostProcess& out, bool with_threads, u32 fields = HP_ALL);
 bool host_thread(int host_pid, u64 win_tid, HostThread& out);
 std::vector<int> host_thread_ids(int host_pid);
-
-std::vector<u8> cpu_classes(u32 n);
 
 struct HostMemory {
     u64 total, available, committed, limit;

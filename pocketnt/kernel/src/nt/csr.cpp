@@ -231,17 +231,18 @@ NTSYS(NtSecureConnectPort) {
 }
 
 // The desktop window manager's port: win32k/dwm.cpp. The message is
-// {header, u32 function, HRESULT, the request}, and comes back with the answer.
+// {header, u32 function, HRESULT, the request}, and comes back with the answer. A 32-bit program's header is a shorter one.
 u64 dwm_send(Call& c) {
     u64 send = c.arg(2), recv = c.arg(4);
     if (!send) return st::INVALID_PARAMETER;
-    u32 total = *gp<u16>(send + msg::TotalLength);
-    if (total < 0x30) return st::INVALID_PARAMETER;
-    u32 result = win32k::dwm_request(send + 0x30, total - 0x30);
+    const u32 total = *gp<u16>(send + msg::TotalLength), data = *gp<u16>(send + msg::DataLength);
+    if (data < 8 || total < data + 0x18) return st::INVALID_PARAMETER;
+    const u32 head = total - data;
+    u32 result = win32k::dwm_request(send + head + 8, data - 8);
     if (recv) {
         if (recv != send) std::memmove(gp<void>(recv), gp<void>(send), total);
         *gp<u16>(recv + msg::Type) = kLpcReply;
-        *gp<u32>(recv + 0x2C) = result;
+        *gp<u32>(recv + head + 4) = result;
     }
     return st::SUCCESS;
 }

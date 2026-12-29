@@ -932,6 +932,11 @@ NTSYS(NtGdiCreateCompatibleBitmap) {
     }
     if (w > 16384 || h > 16384) return 0;
     auto d = dc_of(c.arg(0));
+    // Compatible with a DIB section is another one, which programs count on to get at the pixels.
+    if (d && d->memory && d->surface && d->surface->dib_bits) {
+        auto dib = dib_like(*d->surface, w, h);
+        return dib ? gdi_insert(dib) : 0;
+    }
     auto b = std::make_shared<Bitmap>();
     b->width = w;
     b->height = h;

@@ -31,6 +31,8 @@ struct Interface {
     bool up = false;
     std::u16string guid;  // with braces
     u8 guid_bytes[16] = {};
+    u8 address[6] = {};         // of the hardware, as programs see it
+    u16 address_length = 0;     // 0: it has none
     struct Address {
         sockaddr_in6 a;  // or a sockaddr_in
         u8 prefix;

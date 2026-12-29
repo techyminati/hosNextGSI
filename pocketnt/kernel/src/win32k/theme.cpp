@@ -200,6 +200,7 @@ NTSYS(NtGdiDrawStream) {
             d = dc_get(p[i]);
             std::memcpy(&to, p + i + 1, sizeof to);
             i += 5;
+            PN_TRACE("    to %d,%d %d,%d", to.left, to.top, to.right, to.bottom);
         } else if (what == 1 && left >= 1) {
             from.surface = gdi_get_as<Bitmap>(p[i], GDI_BITMAP);
             if (from.surface && from.surface->shadow) from.surface->load();

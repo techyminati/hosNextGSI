@@ -2,11 +2,13 @@
 #include <sched.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "../boot.hpp"
 #include "../image.hpp"
 #include "../hostinfo.hpp"
+#include "../file.hpp"
 #include "../fs.hpp"
 #include "../ke.hpp"
 #include "../log.hpp"
@@ -14,6 +16,7 @@
 #include "../syscall.hpp"
 #include "../vm.hpp"
 #include "disc.hpp"
+#include "token.hpp"
 
 namespace pn {
 
@@ -98,6 +101,10 @@ static NTSTATUS query_usage(int host_pid, u32 cls, u64 buf, u32 len, u32* ret) {
             return put_fixed(buf, len, ret, v);
         }
         case 0x13: return put_fixed<u32>(buf, len, ret, 0);  // ProcessWx86Information
+        case 0x4D: {  // ProcessPowerThrottlingState {Version, ControlMask, StateMask}: the system decides
+            const u32 v[3] = {1, 0, 0};
+            return put_fixed(buf, len, ret, v);
+        }
         case 0x26: {  // ProcessCycleTime {accumulated, current}
             u64 v[2] = {(h.user + h.kernel) * 200, interrupt_time_100ns() * 200};
             return put_fixed(buf, len, ret, v);
@@ -106,7 +113,7 @@ static NTSTATUS query_usage(int host_pid, u32 cls, u64 buf, u32 len, u32* ret) {
     return st::INVALID_INFO_CLASS;
 }
 
-static bool is_usage(u32 cls) { return cls == 1 || cls == 2 || cls == 3 || cls == 4 || cls == 0x13 || cls == 0x26; }
+static bool is_usage(u32 cls) { return cls == 1 || cls == 2 || cls == 3 || cls == 4 || cls == 0x13 || cls == 0x26 || cls == 0x4D; }
 
 constexpr int kNiceIdle = 15, kNiceBelow = 7;  // what the priority classes are to Linux
 
@@ -197,8 +204,38 @@ static NTSTATUS query_debugger(Call& c, u32 cls) {
     return cls == 0x1E ? st::PORT_NOT_SET : st::SUCCESS;
 }
 
+// ProcessImageFileMapping: whether the file whose handle is in the buffer is the one that the process runs, under this name or another.
+// Programs make sure with it of who is at the other end of a pipe.
+static NTSTATUS query_runs_file(Call& c) {
+    static constexpr u32 kProcess[] = {0x20410, 0x20BEA, 0x121000, 0x1FFFFF};
+    if (c.arg32(3) != 8) return st::INFO_LENGTH_MISMATCH;
+    NTSTATUS s;
+    HandleEntry e;
+    auto p = process_ref();
+    if (const u64 h = c.arg(0); h != kCurrentProcess) {
+        p = ref_as<Process>(h, ObjType::Process, s);
+        if (!p || !handles().entry(h, e)) return p ? st::INVALID_HANDLE : s;
+        // PROCESS_QUERY_INFORMATION, for which the limited one does not do
+        if (!(e.access & 0x02000000) && !(generic_rights(e.access, kProcess) & 0x400)) return st::ACCESS_DENIED;
+    }
+    const u64 file = *gp<u64>(c.arg(2));
+    auto f = ref_as<File>(file, ObjType::File, s);
+    if (!f || !handles().entry(file, e)) return f ? st::INVALID_HANDLE : s;
+    if (!(file_rights(e.access) & 0x20)) return st::ACCESS_DENIED;  // FILE_EXECUTE
+    {
+        std::lock_guard lk(wait_mutex());
+        if (p->status() != st::PENDING) return st::UNSUCCESSFUL;
+    }
+    struct stat sb;
+    if (f->dev != Device::Disk || f->fd < 0 || fstat(f->fd, &sb) != 0 || !p->image_ino) return st::UNSUCCESSFUL;
+    if (static_cast<u64>(sb.st_dev) != p->image_dev || static_cast<u64>(sb.st_ino) != p->image_ino) return st::UNSUCCESSFUL;
+    if (u32* ret = out_ptr<u32>(c.arg(4))) *ret = 0;
+    return st::SUCCESS;
+}
+
 NTSYS(NtQueryInformationProcess) {
     if (const u32 cls = c.arg32(1); cls == 7 || cls == 0x1E || cls == 0x1F) return query_debugger(c, cls);
+    if (c.arg32(1) == 0x2C) return query_runs_file(c);
     if (auto rp = remote_process(c.arg(0))) return query_remote_process(*rp, c.arg32(1), c.arg(2), c.arg32(3), out_ptr<u32>(c.arg(4)));
     if (!is_self_process(c.arg(0))) return st::NOT_SUPPORTED;
     u32 cls = c.arg32(1);

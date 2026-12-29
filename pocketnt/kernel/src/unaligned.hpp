@@ -11,6 +11,9 @@ namespace pn {
 //
 // Tells of an unaligned access by the instruction at pc, which was done already.
 void unaligned_again(u64 pc);
+// Memory was reserved. If it is as much as the translator reserves for its code, room for detours is kept right behind it: later, the
+// program's own memory is there, and nothing is free within reach of a jump.
+void room_for_detours(u64 base, u64 size);
 // Whether another thread has put a detour at pc since this one's signal: then the instruction is to run again.
 bool has_detour(u64 pc);
 // A signal can find a thread inside a detour. This brings it back to where the translator believes it to be: at the instruction, or

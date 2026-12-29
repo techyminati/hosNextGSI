@@ -8,6 +8,7 @@
 #include "../ke.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
+#include "../unaligned.hpp"
 #include "../vm.hpp"
 
 namespace pn {
@@ -52,6 +53,7 @@ NTSYS(NtAllocateVirtualMemory) {
     NTSTATUS r = AddressSpace::get().allocate(b, s, c.arg32(4), c.arg32(5), where);
     PN_TRACE("    memory %llx, %llx bytes", (unsigned long long)b, (unsigned long long)s);
     if (nt_success(r)) {
+        if (c.arg32(4) & MEM_RESERVE) room_for_detours(b, s);
         *base = b;
         *size = s;
     }
@@ -84,6 +86,7 @@ NTSYS(NtAllocateVirtualMemoryEx) {
     PN_TRACE("    out: base %llx size %llx", (unsigned long long)b, (unsigned long long)s);
     if (nt_success(r)) {
         if (ec) ec_mark(b, s, true);
+        if (c.arg32(3) & MEM_RESERVE) room_for_detours(b, s);
         *base = b;
         *size = s;
     }

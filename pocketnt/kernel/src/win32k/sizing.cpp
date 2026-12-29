@@ -15,15 +15,20 @@ static u64 send_rect(Call& c, Window* w, u32 msg, u64 wp, Rect& r) {
 }
 
 // hit: HTCAPTION 2 moves; HTLEFT 10 ... HTBOTTOMRIGHT 17 size.
-void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
+void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard) {
     u64 h = w->hwnd;
     Queue& q = queue_of(w->tid);
+    // A program may ask for it when the button is up again, after a tap on the title bar that it draws. Windows does nothing
+    // then. Here the window would go along with the pointer, and have the mouse to itself, with no button to end it.
+    if (!keyboard && !(q.keys[1] & 0x80)) return;
     i32 sx, sy;
     if (keyboard) set_cursor_pos((w->rect().left + w->rect().right) / 2, w->rect().top + dp(12));
     cursor_pos(sx, sy);
-    if (!keyboard) {  // where the button went down; the pointer may be further by now
-        sx = static_cast<i16>(from);
-        sy = static_cast<i16>(from >> 16);
+    if (!keyboard && (q.last.x || q.last.y)) {
+        // Where the message that the program handles found the pointer, which may be further by now. The place in the command
+        // itself says nothing: programs that draw their own title bar give the command too, Qt with 0 for it and LINE with -1.
+        sx = q.last.x;
+        sy = q.last.y;
     }
     bool move = hit == 2;
     if (move && (w->style() & WS_MINIMIZE)) return;
@@ -105,9 +110,16 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard, u64 from) {
                 if (w->dead) return;
                 now = r;
                 const Rect at = to_parent(w, r);
+                // Nobody is to see it between two sizes, with a part that is still blank. A program that is slow does not
+                // stop the picture for long.
+                if (!move) display().not_before = now_ms() + 100;
                 set_window_pos(c, w, 0, at.left, at.top, r.width(), r.height(), 0x14 | (move ? 1 : 0));
+                if (!move && !w->dead) update_now(c, w);
+                if (!move) {
+                    display().not_before = 0;
+                    display().ev.notify_all();
+                }
                 if (w->dead) return;
-                if (!move) update_now(c, w);
             }
             if (done) break;
             continue;
