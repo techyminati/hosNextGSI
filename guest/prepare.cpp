@@ -51,6 +51,12 @@ void folders(const Container& c) {
         makeDirs(c.root + "/" + d);
     }
     makeDirs(c.run);
+    // Where HarmonyOS leaves a note for the next start (hosnext-boot). It writes only to what is
+    // there.
+    const std::string misc = c.msh + "/misc";
+    std::error_code error;
+    if (!exists(misc)) writeFile(misc, "");
+    if (fs::file_size(misc, error) < 65536) fs::resize_file(misc, 65536, error);
 }
 
 // No suspend to disk, in the settings' database too once there is one.
