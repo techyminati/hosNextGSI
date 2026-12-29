@@ -31,46 +31,74 @@ magic_ready() {
     [ ${#magic} = 16 ] && [ "$magic" != 0000000000000000 ]
 }
 
-# Runs one session; sets $pid to msh when it is started. Returns its status.
+# HarmonyOS asks for Recovery, or for a factory reset, by a note in its misc partition before it
+# restarts: "boot_updater", and behind it what to do. True if there is one; $wipe if it is a reset.
+note_left() {
+    misc=$C/root/dev/msh/misc
+    wipe=
+    text=$(head -c 2048 $misc 2>/dev/null | tr -c '[:print:]' ' ')
+    case $text in
+    boot_updater* | boot_recovery* | boot_erecovery*) ;;
+    *) return 1 ;;
+    esac
+    case $text in *--user_wipe_data* | *--factory_wipe_data* | *--wipe_data*) wipe=1 ;; esac
+    dd if=/dev/zero of=$misc bs=2048 count=1 conv=notrunc 2>/dev/null
+}
+
+# Runs one session; sets $helper to msh's own process when it is started. Returns HarmonyOS' status.
 session() {
+    if note_left; then
+        if [ -z "$wipe" ]; then
+            note "HarmonyOS asks for Recovery"
+            setprop hosnext.recovery.show 1
+            return 44
+        fi
+        note "HarmonyOS asks for a factory reset"
+        $E/bin/hosnext-setup reset $KIND >>$LOG/boot.log 2>&1 ||
+            { note "hosnext-setup reset $KIND failed"; return 1; }
+    fi
     $E/bin/hosnext-setup upgrade $KIND >>$LOG/boot.log 2>&1 ||
         { note "hosnext-setup upgrade $KIND failed"; return 1; }
+    # The last run's sockets and parameters are not this one's.
+    rm -rf $C/root/dev/unix $C/root/dev/__parameters__
     $E/bin/hosnext-guest prepare $KIND >>$LOG/boot.log 2>&1 ||
         { note "hosnext-guest prepare $KIND failed"; return 1; }
 
-    # HarmonyOS asks for Recovery by writing a command to its misc: the command is cleared, so
-    # that it is not asked for again, and the session is not started.
-    misc=$C/root/dev/msh/misc
-    if [ -s $misc ] && [ "$(od -An -v -tx1 -N1 $misc | tr -d ' ')" != 00 ]; then
-        setprop hosnext.recovery.show 1
-        dd if=/dev/zero of=$misc bs=2048 count=1 conv=notrunc 2>/dev/null
-        note "recovery asked for by $misc"
-        return 44
-    fi
-
-    # A clean environment: nothing of the boot's is for HarmonyOS.
+    # The runtime's helper first: it makes the memory all of HarmonyOS' processes share. A clean
+    # environment: nothing of the boot's is for HarmonyOS.
     rm -f $C/run/arena
     env -i PATH=/system/bin:/bin $E/bin/hosnext/msh -d $C/root >>$C/run/d.log 2>&1 &
-    pid=$!
+    helper=$!
     until magic_ready; do
-        if ! kill -0 $pid 2>/dev/null; then
+        if ! kill -0 $helper 2>/dev/null; then
             note "msh ended before its magic: see $C/run/d.log"
-            wait $pid
             return 1
         fi
-        sleep 1
+        sleep 0.05
     done
     note "magic $magic"
-    # Its status is the session's: 43 HarmonyOS switched off, 42 restart wanted.
-    wait $pid
+
+    # hosnext-display listens for this run's drivers once it has seen the number.
+    n=0
+    until [ "$(getprop hosnext.display)" = "$magic" ]; do
+        n=$((n + 1))
+        [ $n -le ${HOSNEXT_DISPLAY_WAIT:-100} ] ||
+            { note "hosnext-display does not answer"; break; }
+        sleep 0.1
+    done
+
+    # HarmonyOS itself. Its status is the session's: 43 switched off, 42 restart wanted.
+    env -i PATH=/system/bin:/bin $E/bin/hosnext/msh 1$C/root /system/bin/init /bin/init \
+        --second-stage 0 >>$C/run/init.log 2>&1
 }
 
+helper=
 session
 status=$?
 
 # It ended by itself (a stop kills this shell with it). Ends what it left in the service's
 # cgroup, which init does not do for a oneshot, and has init decide (hosnext-watch).
-if [ -n "$pid" ] && kill -0 $pid 2>/dev/null; then kill -9 $pid; fi
+[ -z "$helper" ] || kill -9 $helper 2>/dev/null
 cg=$(sed -n 's/^0:://p' /proc/$$/cgroup 2>/dev/null)
 case $cg in
 */pid_*) for p in $(cat /sys/fs/cgroup$cg/cgroup.procs); do
