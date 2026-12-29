@@ -1,0 +1,54 @@
+# What Droidmony is made of: read by the page "Licenses" of the app (ui/LicensesPage.kt).
+# name | version | licence | copyright | address | file with the text | what it is; @name is a text in res/values/strings.xml
+# tools/licenses.sh compares the libraries with those Gradle really puts in.
+
+= @licenses_inside_the_app
+Mesa|27.0.0-devel|MIT, BSD, BSL-1.0, CC0|Brian Paul, Intel, Red Hat, Valve, Google, Igalia, Collabora …|https://gitlab.freedesktop.org/mesa/mesa|mesa.txt|@license_mesa
+panvk-kbase-android||MIT, GPL-2.0 WITH Linux-syscall-note|abhay-byte and others|https://github.com/zenithblue-oss/panvk-kbase-android|mesa.txt|@license_panvk_kbase
+OpenHarmony HUKS||Apache-2.0|Huawei Device Co., Ltd.|https://github.com/openharmony/security_huks|apache-2.0.txt|@license_openharmony_huks
+OpenHarmony Drivers Peripheral||Apache-2.0|Huawei Device Co., Ltd.|https://github.com/openharmony/drivers_peripheral|apache-2.0.txt|@license_openharmony_drivers_peripheral
+OpenHarmony Drivers Interface||Apache-2.0|Huawei Device Co., Ltd.|https://github.com/openharmony/drivers_interface|apache-2.0.txt|@license_openharmony_drivers_interface
+OpenHarmony HDF Core||BSD-3-Clause, Apache-2.0|Huawei Device Co., Ltd.|https://github.com/openharmony/drivers_hdf_core|bsd-3-hdf.txt|@license_openharmony_hdf_core
+OpenHarmony C Utils, HiLog, User Auth Framework||Apache-2.0|Huawei Device Co., Ltd.|https://github.com/openharmony|apache-2.0.txt|@license_openharmony_c_utils_hilog
+OpenHarmony Multimodal Input||Apache-2.0|Huawei Device Co., Ltd.|https://github.com/openharmony/multimodalinput_input|apache-2.0.txt|@license_openharmony_multimodalinput
+Bounds Checking Function||MulanPSL-2.0|Huawei Technologies Co., Ltd.|https://github.com/openharmony/third_party_bounds_checking_function|mulanpsl-2.0.txt|@license_bounds_checking_function
+LLVM libc++, compiler-rt|15.0.7, NDK r29|Apache-2.0 WITH LLVM-exception|LLVM Project contributors|https://llvm.org|apache-2.0-llvm.txt|@license_llvm_libc_compiler_rt
+libstdc++||GPL-3.0 WITH GCC-exception-3.1|Free Software Foundation, Inc.|https://gcc.gnu.org/onlinedocs/libstdc++/|gpl-3.0-gcc-exception.txt|@license_libstdc
+musl||MIT|Rich Felker, et al.|https://musl.libc.org|musl.txt|@license_musl
+Linux||GPL-2.0 WITH Linux-syscall-note|Linus Torvalds and others|https://www.kernel.org|gpl-2.0-syscall-note.txt|@license_linux
+Vulkan Headers||Apache-2.0|The Khronos Group Inc.|https://github.com/KhronosGroup/Vulkan-Headers|apache-2.0.txt|@license_vulkan_headers
+Material Symbols||Apache-2.0|Google LLC|https://github.com/google/material-design-icons|apache-2.0.txt|@license_material_symbols
+Android robot||CC-BY-3.0|Google LLC|https://developer.android.com/distribute/marketing-tools/brand-guidelines|cc-by-3.0.txt|@license_android_robot
+
+= @licenses_libraries
+AndroidX Compose Animation|1.13.1|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.compose.animation: animation, animation-core
+AndroidX Compose Foundation|1.13.1|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.compose.foundation: foundation, foundation-layout
+AndroidX Compose Material Ripple|1.12.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.compose.material: material-ripple
+AndroidX Compose Material 3|1.5.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.compose.material3: material3, material3-ripple
+AndroidX Compose Runtime|1.13.1|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.compose.runtime: runtime, runtime-annotation, runtime-retain, runtime-saveable
+AndroidX Compose UI|1.13.1|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.compose.ui: ui, ui-geometry, ui-graphics, ui-text, ui-unit, ui-util
+AndroidX Activity|1.13.1|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.activity: activity, activity-compose, activity-ktx
+AndroidX Annotation|1.10.0, 1.4.1|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.annotation: annotation, annotation-experimental
+AndroidX Architecture Core|2.2.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.arch.core: core-common, core-runtime
+AndroidX Autofill|1.0.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.autofill: autofill
+AndroidX Collection|1.6.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.collection: collection, collection-ktx
+AndroidX Concurrent Futures|1.1.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.concurrent: concurrent-futures
+AndroidX Core|1.0.0, 1.19.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.core: core, core-ktx, core-viewtree
+AndroidX Custom View|1.0.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.customview: customview-poolingcontainer
+AndroidX Emoji2|1.7.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.emoji2: emoji2
+AndroidX Graphics|1.0.1, 1.1.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.graphics: graphics-path, graphics-shapes
+AndroidX Interpolator|1.0.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.interpolator: interpolator
+AndroidX Lifecycle|2.10.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.lifecycle: lifecycle-common, lifecycle-common-java8, lifecycle-livedata-core, lifecycle-process, lifecycle-runtime, lifecycle-runtime-compose, lifecycle-runtime-ktx, lifecycle-viewmodel, lifecycle-viewmodel-ktx, lifecycle-viewmodel-savedstate
+AndroidX Navigation Event|1.1.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.navigationevent: navigationevent, navigationevent-compose
+AndroidX Profile Installer|1.4.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.profileinstaller: profileinstaller
+AndroidX Saved State|1.5.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.savedstate: savedstate, savedstate-compose, savedstate-ktx
+AndroidX Startup|1.1.1|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.startup: startup-runtime
+AndroidX Tracing|1.2.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.tracing: tracing
+AndroidX Versioned Parcelable|1.1.1|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.versionedparcelable: versionedparcelable
+AndroidX Window|1.5.0|Apache-2.0|The Android Open Source Project|https://developer.android.com/jetpack/androidx|apache-2.0.txt|androidx.window: window, window-core
+Kotlin|2.5.0|Apache-2.0|JetBrains s.r.o. and Kotlin Programming Language contributors|https://github.com/JetBrains/kotlin|apache-2.0.txt|org.jetbrains.kotlin: kotlin-stdlib
+Kotlin Coroutines|1.9.0|Apache-2.0|JetBrains s.r.o. and Kotlin Programming Language contributors|https://github.com/Kotlin/kotlinx.coroutines|apache-2.0.txt|org.jetbrains.kotlinx: kotlinx-coroutines, kotlinx-coroutines-bom, kotlinx-coroutines-core
+Kotlin Serialization|1.7.3|Apache-2.0|JetBrains s.r.o. and Kotlin Programming Language contributors|https://github.com/Kotlin/kotlinx.serialization|apache-2.0.txt|org.jetbrains.kotlinx: kotlinx-serialization-bom, kotlinx-serialization-core
+JetBrains Annotations|23.0.0|Apache-2.0|JetBrains s.r.o.|https://github.com/JetBrains/java-annotations|apache-2.0.txt|org.jetbrains: annotations
+Guava ListenableFuture|1.0|Apache-2.0|The Guava Authors|https://github.com/google/guava|apache-2.0.txt|com.google.guava: listenablefuture
+JSpecify|1.0.0|Apache-2.0|The JSpecify Authors|https://github.com/jspecify/jspecify|apache-2.0.txt|org.jspecify: jspecify
