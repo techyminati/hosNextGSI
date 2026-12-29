@@ -13,24 +13,49 @@ service zygote_secondary /system/bin/true
     disabled
 
 on post-fs-data
+    # HarmonyOS runs about 150 processes under one uid, and each watches files and keeps threads
+    # of its own: more than the kernel's defaults allow. pid_max's largest value cannot lower it.
+    write /proc/sys/fs/inotify/max_user_instances 1024
+    write /proc/sys/fs/inotify/max_user_watches 524288
+    write /proc/sys/kernel/pid_max 4194304
+
     # Device-encrypted: readable at boot, with nobody there to unlock user storage.
     mkdir /data/hosnext 0771 2900 2900 encryption=Require
-    mkdir /data/hosnext/tmp 0770 2900 2900
-    mkdir /data/hosnext/download 0770 2900 2900
+    mkdir /data/hosnext/phone 0771 2900 2900
+    mkdir /data/hosnext/pc 0771 2900 2900
+    mkdir /data/hosnext/tmp 0771 2900 2900
+    mkdir /data/hosnext/download 0771 2900 2900
     start hosnext-recovery
 
-# Windows' session, on PocketNT's kernel or WinDroid's, as an unprivileged user (2900, plus inet for Windows' sockets). The su
-# domain is permissive and exists only on userdebug and eng: bring-up only. As many files as an
-# Android app may have open: each Windows program is a process of the session's.
+# HarmonyOS' session, on Droidmony's runtime (msh), as an unprivileged user (2900, plus inet for its
+# sockets, graphics and input for the display). The su domain is permissive and exists only on
+# userdebug and eng: bring-up only. Limits: as many files as an Android app may have open, as many
+# processes as HarmonyOS starts (nice 40 so that the display keeps up), and memory it may lock.
 service hosnext-kernel /system_ext/bin/hosnext-boot
     user 2900
-    group 2900 inet
+    group 2900 inet graphics input audio
     seclabel u:r:su:s0
     rlimit nofile 32768 32768
+    rlimit nice 40 40
+    rlimit memlock unlimited unlimited
     disabled
     oneshot
 
-# Wi-Fi without the framework: joins the saved network, for the setup and then for Windows.
+# HarmonyOS' guest services, as root: what needs the network and the radios for HarmonyOS, which
+# runs unprivileged. It follows HarmonyOS for as long as HarmonyOS runs.
+service hosnext-guest /system_ext/bin/hosnext-guest follow
+    user root
+    group root inet net_admin net_raw wifi system
+    seclabel u:r:su:s0
+    disabled
+
+on property:init.svc.hosnext-kernel=running
+    start hosnext-guest
+
+on property:init.svc.hosnext-kernel=stopped
+    stop hosnext-guest
+
+# Wi-Fi without the framework: joins the saved network, for the setup and then for HarmonyOS.
 service hosnext-wifi /system_ext/bin/hosnext-wifi
     user root
     group root inet net_admin net_raw wifi
@@ -38,7 +63,7 @@ service hosnext-wifi /system_ext/bin/hosnext-wifi
     disabled
 
 # First-run setup and recovery, at every boot: ends at once, after a moment for Volume Down,
-# when there is nothing to do. Windows starts once it has ended, however it ended.
+# when there is nothing to do. HarmonyOS starts once it has ended, however it ended.
 # Through hosnext-recovery-wait: a touch driver may load after post-fs-data (Pixels).
 service hosnext-recovery /system_ext/bin/hosnext-recovery-wait
     user root
@@ -47,7 +72,7 @@ service hosnext-recovery /system_ext/bin/hosnext-recovery-wait
     disabled
     oneshot
 
-# The name stays on screen from the splash until Windows draws, so that nothing goes black.
+# The name stays on screen from the splash until HarmonyOS draws, so that nothing goes black.
 service hosnext-logo /system_ext/bin/hosnext-recovery --logo
     user root
     group root graphics
@@ -115,10 +140,10 @@ on property:init.svc.storaged=running
     stop storaged
 
 # No system_server to do it: keep the bootloader from falling back to the other slot, once
-# Windows' picture or HosNextGSI Recovery's screens have been up for a minute (hosnext-watch).
+# HarmonyOS' picture or HosNextGSI Recovery's screens have been up for a minute (hosnext-watch).
 on property:hosnext.boot.ok=*
     exec_background u:r:su:s0 root root -- /system_ext/bin/hosnext-watch healthy
 
-# PocketNT's session ended by itself (hosnext-boot): start it again, with a limit.
+# HarmonyOS' session ended by itself (hosnext-boot): start it again, with a limit.
 on property:hosnext.ended=*
     exec_background u:r:su:s0 root root -- /system_ext/bin/hosnext-watch ended ${hosnext.ended}
