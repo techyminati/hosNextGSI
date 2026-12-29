@@ -22,7 +22,23 @@ GPU. `hosnext-display` shows HarmonyOS' layers on the screen through SurfaceFlin
 
 ## Status
 
-**In development.** It has not been built or booted on a device yet.
+**In development.**
+
+## Screenshots
+
+HosNextGSI Recovery, which installs HarmonyOS and looks after it:
+
+| Start | Welcome | This Device | Wi-Fi |
+| --- | --- | --- | --- |
+| ![The ring and the HosNextGSI name at start](docs/images/recovery-splash.png) | ![The welcome page](docs/images/recovery-welcome.png) | ![What the device has and needs](docs/images/recovery-device.png) | ![The list of networks](docs/images/recovery-wifi.png) |
+
+| Choose a system | Before you install | Installing | Dark mode |
+| --- | --- | --- | --- |
+| ![HarmonyOS 7 or HarmonyOS 7 Desktop](docs/images/recovery-systems.png) | ![The terms and sizes](docs/images/recovery-terms.png) | ![The download's progress](docs/images/recovery-install.png) | ![The menu in dark mode](docs/images/recovery-dark.png) |
+
+| Menu | Storage | Power | About |
+| --- | --- | --- | --- |
+| ![The menu](docs/images/recovery-menu.png) | ![What to delete](docs/images/recovery-storage.png) | ![The power menu](docs/images/recovery-power.png) | ![Credits and license](docs/images/recovery-about.png) |
 
 ## Needs
 
