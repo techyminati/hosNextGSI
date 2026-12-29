@@ -33,7 +33,7 @@ public:
     void install(const std::string& bin, const std::string& kind, const std::string& file);
     // `reset KIND` or `erase KIND`.
     void command(const std::string& bin, const std::string& command, const std::string& kind);
-    void stop();  // the download goes on from here next time
+    void stop();  // what is there is removed: an installation starts over
     void poll();
 
     bool running() const { return mPid > 0; }
