@@ -9,7 +9,7 @@ You choose which one in winGSI Recovery, and can have both:
 | Runs on | [PocketNT](https://github.com/everettjf/PocketNT), a user-mode NT kernel | [WinDroid](https://github.com/WindySha/WinDroid)'s kernel, a modified PocketNT |
 | Build | 26300.10251, ARM64 | 10.0.15254, ARM64 |
 | Comes from | Microsoft's server, on the phone itself | a `windows.w10p` that you bring |
-| Free space | about 14 GB | about 3 GB |
+| Free space | about 14 GB | about 4 GB |
 | Direct3D | on the GPU with Vulkan 1.3, else in software | in software |
 
 winGSI keeps only enough of Android to run the device's own vendor HALs.
@@ -48,7 +48,7 @@ winGSI Recovery, which installs Windows and looks after it:
 - An unlocked bootloader.
 - A phone that takes a GSI, arm64.
 - A kernel with 4 KB pages.
-- About 14 GB free for Windows 11, 3 GB for Windows 10 Mobile.
+- About 14 GB free for Windows 11, 4 GB for Windows 10 Mobile.
 - Vulkan 1.3 for Windows 11's Direct3D on the GPU. Without it, Direct3D runs in software.
 
 ## Required patch

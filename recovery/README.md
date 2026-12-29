@@ -23,7 +23,7 @@ Later boots show "Press Volume Down for Recovery" for four seconds. The menu has
 Windows (choose, install, reinstall), storage, the phone check, graphics driver (`persist.wingsi.gpu`), developer options
 (ADB) and power.
 
-The check needs arm64, 4 KB pages and 3 GB free; below 14 GB (Windows 11) or without Vulkan 1.3 it
+The check needs arm64, 4 KB pages and 4 GB free; below 14 GB (Windows 11) or without Vulkan 1.3 it
 only warns. Windows 11 counts as installed when `/data/wingsi/rootfs/Windows/System32/ntdll.dll`
 exists, Windows 10 Mobile when `/data/wingsi/mobile/.w10m-image` does. `persist.wingsi.system` is
 the one that starts.
