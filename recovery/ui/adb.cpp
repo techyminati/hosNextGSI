@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#define LOG_TAG "wingsi-recovery"
+#define LOG_TAG "hosnext-recovery"
 
 #include "adb.h"
 
@@ -24,7 +24,7 @@
 using android::base::GetProperty;
 using android::base::SetProperty;
 
-namespace wingsi::adb {
+namespace hosnext::adb {
 namespace {
 
 // Where adbd looks for approved keys, besides the image's /adb_keys.
@@ -69,12 +69,12 @@ bool remember(const std::string& key) {
 }  // namespace
 
 bool enabled() {
-    const std::string set = GetProperty("persist.wingsi.adb", "");
-    return (set.empty() ? GetProperty("ro.wingsi.adb.default", "0") : set) == "1";
+    const std::string set = GetProperty("persist.hosnext.adb", "");
+    return (set.empty() ? GetProperty("ro.hosnext.adb.default", "0") : set) == "1";
 }
 
 bool wifi() {
-    return GetProperty("persist.wingsi.adb.wifi", "") == "1";
+    return GetProperty("persist.hosnext.adb.wifi", "") == "1";
 }
 
 bool authRequired() {
@@ -82,13 +82,13 @@ bool authRequired() {
 }
 
 void setEnabled(bool on) {
-    SetProperty("persist.wingsi.adb", on ? "1" : "0");
+    SetProperty("persist.hosnext.adb", on ? "1" : "0");
 }
 
 // Each is set for init to apply at boot, and applied here: init's trigger could come after
 // the restart.
 void setWifi(bool on) {
-    SetProperty("persist.wingsi.adb.wifi", on ? "1" : "0");
+    SetProperty("persist.hosnext.adb.wifi", on ? "1" : "0");
     SetProperty("service.adb.tcp.port", on ? "5555" : "0");
     restart();
 }
@@ -142,4 +142,4 @@ void Approver::answer(bool allow) {
     mKey.clear();
 }
 
-}  // namespace wingsi::adb
+}  // namespace hosnext::adb

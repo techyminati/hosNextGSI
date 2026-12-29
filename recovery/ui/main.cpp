@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// wingsi-recovery: winGSI's first-run setup and its recovery menu, drawn with LVGL on a
+// hosnext-recovery: HosNextGSI's first-run setup and its recovery menu, drawn with LVGL on a
 // SurfaceFlinger layer of its own, with no Android framework.
 //
-// It runs at every boot, before Windows (init.wingsi.rc starts Windows once it ends). With
+// It runs at every boot, before Windows (init.hosnext.rc starts Windows once it ends). With
 // Windows installed, the phone passing the checks and Volume Down not pressed, it ends after a moment.
 //
-//   wingsi-recovery [--dir DIR] [--show] [--bin DIR] [--fonts DIR]
-//     --dir   instead of /data/wingsi, for testing
-//     --bin, --fonts  where wingsi-setup and the fonts are
+//   hosnext-recovery [--dir DIR] [--show] [--bin DIR] [--fonts DIR]
+//     --dir   instead of /data/hosnext, for testing
+//     --bin, --fonts  where hosnext-setup and the fonts are
 //     --show  as if Volume Down were held
 
-#define LOG_TAG "wingsi-recovery"
+#define LOG_TAG "hosnext-recovery"
 
 #include <linux/input-event-codes.h>
 #include <signal.h>
@@ -39,29 +39,29 @@
 
 using android::base::GetProperty;
 using android::base::SetProperty;
-using wingsi::Network;
-using wingsi::Language;
-using wingsi::System;
-using wingsi::WifiStatus;
+using hosnext::Network;
+using hosnext::Language;
+using hosnext::System;
+using hosnext::WifiStatus;
 
 namespace {
 
 
-wingsi_host::Display gDisplay;
-wingsi_host::Input gInput;
-wingsi::Setup gSetup;
-std::string gDir = "/data/wingsi";
-std::string gBin = "/system_ext/bin/wingsi";
-std::string gFonts = "/system_ext/etc/wingsi/fonts";
+hosnext_host::Display gDisplay;
+hosnext_host::Input gInput;
+hosnext::Setup gSetup;
+std::string gDir = "/data/hosnext";
+std::string gBin = "/system_ext/bin/hosnext";
+std::string gFonts = "/system_ext/etc/hosnext/fonts";
 bool gQuit = false;
 bool gFirstRun = false;  // the guide, not the menu
 std::function<void()> gRefresh;  // what keeps the current screen up to date
 
-// The language the screens are about: the installed one (persist.wingsi.language), or the one
+// The language the screens are about: the installed one (persist.hosnext.language), or the one
 // being installed. With --dir it is only kept here.
-const Language* gLanguage = &wingsi::kLanguages[0];
+const Language* gLanguage = &hosnext::kLanguages[0];
 
-// The one that starts, and that the screens are about: persist.wingsi.system, as gLanguage.
+// The one that starts, and that the screens are about: persist.hosnext.system, as gLanguage.
 System gSystem = System::kDesktop;
 
 bool installed(System s) {
@@ -75,8 +75,8 @@ bool installed() {
 }
 
 std::string windowsText(System s) {
-    if (s == System::kMobile) return wingsi::kMobileName;
-    return std::string(wingsi::kWindowsName) + ", " + gLanguage->name;
+    if (s == System::kMobile) return hosnext::kMobileName;
+    return std::string(hosnext::kWindowsName) + ", " + gLanguage->name;
 }
 
 std::string windowsText() {
@@ -86,8 +86,8 @@ std::string windowsText() {
 // From now on this one starts.
 void choose(System s) {
     gSystem = s;
-    if (gDir == "/data/wingsi") {
-        SetProperty("persist.wingsi.system", s == System::kMobile ? "mobile" : "windows11");
+    if (gDir == "/data/hosnext") {
+        SetProperty("persist.hosnext.system", s == System::kMobile ? "mobile" : "windows11");
     }
 }
 
@@ -97,8 +97,8 @@ void settle() {
     if (!installed() && installed(other)) choose(other);
 }
 
-std::vector<wingsi::Check> checks() {
-    return wingsi::phoneChecks(gDir);
+std::vector<hosnext::Check> checks() {
+    return hosnext::phoneChecks(gDir);
 }
 
 void wifiScreen();
@@ -180,7 +180,7 @@ void passwordScreen(const Network& n) {
             lv_label_set_text(hint, "A password has at least 8 characters.");
             return;
         }
-        if (wingsi::wifiConnect(n.ssid, n.security, pass)) wifiScreen();
+        if (hosnext::wifiConnect(n.ssid, n.security, pass)) wifiScreen();
         else lv_label_set_text(hint, "Could not join this network.");
     };
     ui::button(p.body, "Join", [] { auto f = join; f(); });
@@ -214,16 +214,16 @@ void passwordScreen(const Network& n) {
 }
 
 void tapNetwork(const Network& n) {
-    const WifiStatus s = wingsi::wifiStatus();
+    const WifiStatus s = hosnext::wifiStatus();
     if (s.ssid == n.ssid && s.state == "online") {
         ui::confirm(n.ssid, "Forget this network?", "Forget",
-                    [ssid = n.ssid] { wingsi::wifiForget(ssid); });
+                    [ssid = n.ssid] { hosnext::wifiForget(ssid); });
     } else if (n.security == "eap") {
         ui::confirm(n.ssid, "Networks with a user name (802.1X) are not supported.", "OK", [] {});
     } else if (n.security == "open" || n.security == "owe") {
-        wingsi::wifiConnect(n.ssid, n.security, "");
+        hosnext::wifiConnect(n.ssid, n.security, "");
     } else if (n.saved && !(s.ssid == n.ssid && s.state == "wrong-password")) {
-        wingsi::wifiConnect(n.ssid, n.security, "");  // the password it was saved with
+        hosnext::wifiConnect(n.ssid, n.security, "");  // the password it was saved with
     } else {
         passwordScreen(n);
     }
@@ -240,14 +240,14 @@ void wifiScreen() {
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
         // Windows 10 Mobile can do without, but has no way of its own to join a network here.
         if (gInstalls == System::kMobile) mobileScreen();
-        else if (wingsi::wifiStatus().state == "online") languageScreen();
+        else if (hosnext::wifiStatus().state == "online") languageScreen();
     });
 
     auto shown = std::make_shared<std::string>("?");
     auto ticks = std::make_shared<int>(0);
     show([status, holder, next, shown, ticks] {
-        if ((*ticks)++ % 20 == 0) wingsi::wifiScan();  // every 10 s
-        const WifiStatus s = wingsi::wifiStatus();
+        if ((*ticks)++ % 20 == 0) hosnext::wifiScan();  // every 10 s
+        const WifiStatus s = hosnext::wifiStatus();
         lv_label_set_text(status, wifiText(s).c_str());
         lv_obj_set_style_text_color(
                 status,
@@ -258,7 +258,7 @@ void wifiScreen() {
             const bool ready = s.state == "online" || gInstalls == System::kMobile;
             lv_obj_set_style_opa(next, ready ? LV_OPA_COVER : LV_OPA_30, 0);
         }
-        const auto list = wingsi::wifiList();
+        const auto list = hosnext::wifiList();
         std::string key = s.state + s.ssid;
         for (const auto& n : list) key += n.ssid + std::to_string(n.dbm / 15) + n.security + "\n";
         if (key == *shown) return;
@@ -304,12 +304,12 @@ void licenseScreen() {
                   "(microsoft.com/useterms). You need your own Windows 11 license.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  windowsText() + " (build " + wingsi::kWindowsBuild +
-                  ").\n\nwinGSI contains no Microsoft software and is not affiliated with "
+                  windowsText() + " (build " + hosnext::kWindowsBuild +
+                  ").\n\nHosNextGSI contains no Microsoft software and is not affiliated with "
                   "Microsoft or Google.");
     ui::paragraph(p.body,
                   "About " + rounded(gLanguage->download) + " is downloaded, and " +
-                  rounded(wingsi::kNeeded) +
+                  rounded(hosnext::kNeeded) +
                   " of free storage is needed. Keep the device connected to power.",
                   ui::fonts().footnote);
     ui::button(p.footer, "Accept and Install", [] {
@@ -335,13 +335,13 @@ void mobileScreen() {
                   "it for accounts or passwords that matter.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  std::string("winGSI does not contain or download it. You need its image, ") +
-                  wingsi::kMobileFile + ", and the right to use it: it is Microsoft's software. "
+                  std::string("HosNextGSI does not contain or download it. You need its image, ") +
+                  hosnext::kMobileFile + ", and the right to use it: it is Microsoft's software. "
                   "The WinDroid project describes how an image is made. Copy it from a computer:");
     lv_obj_t* c = ui::card(p.body);
-    ui::row(c, std::string("adb push ") + wingsi::kMobileFile, "", nullptr, ui::kText,
+    ui::row(c, std::string("adb push ") + hosnext::kMobileFile, "", nullptr, ui::kText,
             gDir + "/download/");
-    ui::row(c, "Version", "", nullptr, ui::kText, wingsi::kMobileBuild);
+    ui::row(c, "Version", "", nullptr, ui::kText, hosnext::kMobileBuild);
     ui::row(c, "Developer Options", LV_SYMBOL_RIGHT, [] {
         gUp = [] { mobileScreen(); };
         developerScreen();
@@ -358,8 +358,8 @@ void mobileScreen() {
     show([state, next, ready, last] {
         // As long as it grows, it is still being copied.
         struct stat st;
-        const bool kept = access((gDir + "/" + wingsi::kMobileKept).c_str(), F_OK) == 0;
-        const bool there = stat((gDir + "/download/" + wingsi::kMobileFile).c_str(), &st) == 0;
+        const bool kept = access((gDir + "/" + hosnext::kMobileKept).c_str(), F_OK) == 0;
+        const bool there = stat((gDir + "/download/" + hosnext::kMobileFile).c_str(), &st) == 0;
         const long long size = there ? static_cast<long long>(st.st_size) : -1;
         const bool grows = there && size != *last;
         *last = size;
@@ -394,7 +394,7 @@ void tapSystem(System s) {
         }});
     }
     choices.push_back({s == System::kMobile ? "Update or Repair" : "Reinstall", install});
-    ui::sheet(s == System::kMobile ? wingsi::kMobileName : wingsi::kWindowsName, choices);
+    ui::sheet(s == System::kMobile ? hosnext::kMobileName : hosnext::kWindowsName, choices);
 }
 
 void systemScreen() {
@@ -405,9 +405,9 @@ void systemScreen() {
     for (const System s : {System::kDesktop, System::kMobile}) {
         const bool there = installed(s), chosen = there && s == gSystem;
         const std::string what = s == System::kMobile
-                ? "From a file you bring, " + rounded(wingsi::kMobileNeeded)
-                : "Downloaded from Microsoft, " + rounded(wingsi::kNeeded);
-        ui::row(c, s == System::kMobile ? wingsi::kMobileName : wingsi::kWindowsName,
+                ? "From a file you bring, " + rounded(hosnext::kMobileNeeded)
+                : "Downloaded from Microsoft, " + rounded(hosnext::kNeeded);
+        ui::row(c, s == System::kMobile ? hosnext::kMobileName : hosnext::kWindowsName,
                 chosen ? LV_SYMBOL_OK : LV_SYMBOL_RIGHT, [s] { tapSystem(s); },
                 chosen ? ui::kLink : ui::kText,
                 chosen ? "Installed, starts with the phone" : there ? "Installed" : what);
@@ -422,14 +422,14 @@ void systemScreen() {
 // ---- the languages ----
 
 void chooseLanguage(const Language& l) {
-    const long long have = wingsi::availableFor(gDir);
+    const long long have = hosnext::availableFor(gDir);
     // An unfinished install's files, and a replaced root's, are freed before it starts over:
-    // wingsi-setup decides.
-    if (!installed(System::kDesktop) && have < wingsi::kNeeded &&
+    // hosnext-setup decides.
+    if (!installed(System::kDesktop) && have < hosnext::kNeeded &&
         access((gDir + "/rootfs.new").c_str(), F_OK) != 0 &&
         access((gDir + "/rootfs.old").c_str(), F_OK) != 0) {
         ui::confirm("Not Enough Storage",
-                    "Windows needs " + rounded(wingsi::kNeeded) + ", and " +
+                    "Windows needs " + rounded(hosnext::kNeeded) + ", and " +
                     rounded(have / 100000000 * 100000000) + " is free.",
                     "OK", [] {});
         return;
@@ -459,7 +459,7 @@ void languageScreen() {
                   "Windows again.",
                   ui::fonts().footnote);
     lv_obj_t* c = ui::card(p.body);
-    for (const auto& l : wingsi::kLanguages) {
+    for (const auto& l : hosnext::kLanguages) {
         ui::row(c, l.name, LV_SYMBOL_RIGHT, [&l] { chooseLanguage(l); }, ui::kText,
                 rounded(l.download / 10000000 * 10000000));
     }
@@ -477,7 +477,7 @@ void doneScreen() {
     ui::paragraph(p.body, "Windows is installed. Its first start takes a few minutes.",
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body,
-                  "To come back to winGSI Recovery, press Volume Down while the device is "
+                  "To come back to HosNextGSI Recovery, press Volume Down while the device is "
                   "starting.");
     ui::button(p.footer, "Start Windows", [] { gQuit = true; });
     show(nullptr);
@@ -521,8 +521,8 @@ void installScreen() {
     show([percent, what, bar, detail, problem, action, wifi, phone] {
         gSetup.poll();
         if (gSetup.done) {
-            if (gDir == "/data/wingsi") {
-                if (!phone) SetProperty("persist.wingsi.language", gLanguage->key);
+            if (gDir == "/data/hosnext") {
+                if (!phone) SetProperty("persist.hosnext.language", gLanguage->key);
             }
             choose(gInstalls);
             doneScreen();
@@ -589,7 +589,7 @@ void installScreen() {
 // Who made it, and under which terms: the GPL asks for no less.
 void aboutScreen() {
     auto p = ui::page("about", "back", [] { gUp(); });
-    ui::paragraph(p.body, "winGSI", ui::fonts().title, ui::kText);
+    ui::paragraph(p.body, "HosNextGSI", ui::fonts().title, ui::kText);
     ui::paragraph(p.body,
                   "Free and open source software by Aryan Sinha (techyminati), under the GNU "
                   "General Public License, version 3 or later. You may use, study, share and change it; what you "
@@ -597,7 +597,7 @@ void aboutScreen() {
                   ui::fonts().body, ui::kText);
     ui::paragraph(p.body, "It comes with ABSOLUTELY NO WARRANTY, to the extent the law permits.");
     lv_obj_t* c = ui::card(p.body);
-    ui::row(c, "Aryan Sinha", "", nullptr, ui::kText, "techyminati, author of winGSI");
+    ui::row(c, "Aryan Sinha", "", nullptr, ui::kText, "techyminati, author of HosNextGSI");
     ui::row(c, "github.com/techyminati/winGSI", "", nullptr, ui::kText, "Source code");
     ui::row(c, "GPL-3.0-or-later", "", nullptr, ui::kText, "License");
     ui::paragraph(p.body, "built on", ui::fonts().title, ui::kText);
@@ -610,8 +610,8 @@ void aboutScreen() {
     ui::row(b, "LVGL", "", nullptr, ui::kText, "lvgl.io, MIT");
     ui::row(b, "Selawik", "", nullptr, ui::kText, "Microsoft's open font, OFL-1.1");
     ui::paragraph(p.body,
-                  "winGSI is not made, endorsed or supported by Microsoft, Google or the projects "
-                  "it builds on. Windows is a trademark of Microsoft, and is not part of winGSI.",
+                  "HosNextGSI is not made, endorsed or supported by Microsoft, Google or the projects "
+                  "it builds on. Windows is a trademark of Microsoft, and is not part of HosNextGSI.",
                   ui::fonts().footnote);
     show(nullptr);
 }
@@ -627,7 +627,7 @@ void deviceRows(lv_obj_t* parent, std::function<void()> up) {
         developerScreen();
     });
     ui::row(c, "Restart or Power Off", LV_SYMBOL_RIGHT, [] { powerSheet(); });
-    ui::row(c, "About winGSI", LV_SYMBOL_RIGHT, [up] {
+    ui::row(c, "About HosNextGSI", LV_SYMBOL_RIGHT, [up] {
         gUp = up;
         aboutScreen();
     });
@@ -652,9 +652,9 @@ void power(const char* what) {
 
 // ---- the phone's checks ----
 
-bool blocked(const std::vector<wingsi::Check>& checks) {
+bool blocked(const std::vector<hosnext::Check>& checks) {
     for (const auto& c : checks) {
-        if (c.level == wingsi::Level::kFail) return true;
+        if (c.level == hosnext::Level::kFail) return true;
     }
     return false;
 }
@@ -669,11 +669,11 @@ void checkScreen() {
     bool warned = false;
     std::string details;
     for (const auto& c : found) {
-        const bool fail = c.level == wingsi::Level::kFail;
-        warned |= c.level == wingsi::Level::kWarn;
+        const bool fail = c.level == hosnext::Level::kFail;
+        warned |= c.level == hosnext::Level::kWarn;
         if (!c.details.empty()) details += (details.empty() ? "" : "\n") + c.details;
         ui::row(holder, c.name, fail ? LV_SYMBOL_CLOSE
-                                    : c.level == wingsi::Level::kWarn ? LV_SYMBOL_WARNING
+                                    : c.level == hosnext::Level::kWarn ? LV_SYMBOL_WARNING
                                                                       : LV_SYMBOL_OK,
                 nullptr, fail ? ui::kRed : ui::kText, c.result);
     }
@@ -695,7 +695,7 @@ void checkScreen() {
 
 // Under Windows's feet nothing is removed. Recovery runs before Windows; this is for --show by hand.
 bool windowsInTheWay() {
-    if (gDir != "/data/wingsi" || GetProperty("init.svc.wingsi-kernel", "") != "running") {
+    if (gDir != "/data/hosnext" || GetProperty("init.svc.hosnext-kernel", "") != "running") {
         return false;
     }
     ui::confirm("Windows Is Running", "Restart and hold Volume Down, then try again.", "OK",
@@ -716,7 +716,7 @@ long long bytesUnder(const std::string& path) {
     return total;
 }
 
-// Whether a part of gDir/name is a link: /data/wingsi is uid 2900's to write, and we
+// Whether a part of gDir/name is a link: /data/hosnext is uid 2900's to write, and we
 // are root, so a link there must not lead a removal elsewhere.
 bool throughLink(const std::string& name) {
     for (size_t at = 0; at != std::string::npos;) {
@@ -798,7 +798,7 @@ void storageScreen() {
         sizes->caches = bytesUnder(data + "/tmp");
         sizes->windows = bytesUnder(data + "/rootfs");
         struct stat kept;
-        const bool pack = lstat((data + "/" + wingsi::kMobileKept).c_str(), &kept) == 0;
+        const bool pack = lstat((data + "/" + hosnext::kMobileKept).c_str(), &kept) == 0;
         sizes->mobile = bytesUnder(data + "/mobile") + (pack ? kept.st_blocks * 512LL : 0);
     }).detach();
 
@@ -844,7 +844,7 @@ void storageScreen() {
                                     "All of Windows 10 Mobile's data will be lost.",
                                     "Erase Windows 10 Mobile", [] {
                                         working("erasing...", {"mobile", "mobile.part",
-                                                             wingsi::kMobileKept, "tmp"});
+                                                             hosnext::kMobileKept, "tmp"});
                                     }, true);
                     }, true);
     }, ui::kRed);
@@ -867,13 +867,13 @@ void powerSheet() {
                         {"Power Off", [] { power("shutdown"); }}});
 }
 
-// How Direct3D draws (persist.wingsi.gpu): it takes effect at the next start of Windows.
+// How Direct3D draws (persist.hosnext.gpu): it takes effect at the next start of Windows.
 void graphicsScreen() {
     auto p = ui::page("graphics", "back", [] { gUp(); });
-    const bool off = GetProperty("persist.wingsi.gpu", "") == "0";
+    const bool off = GetProperty("persist.hosnext.gpu", "") == "0";
     lv_obj_t* c = ui::card(p.body);
     auto choose = [](const char* value) {
-        SetProperty("persist.wingsi.gpu", value);
+        SetProperty("persist.hosnext.gpu", value);
         lv_async_call([](void*) { graphicsScreen(); }, nullptr);
     };
     ui::row(c, "Automatic", off ? "" : LV_SYMBOL_OK, [choose] { choose(""); }, ui::kText,
@@ -895,7 +895,7 @@ void trustScreen() {
     ui::paragraph(p.body, "Connect the computer and run “adb devices” on it. If nothing shows "
                           "up here, unplug the cable and plug it in again.");
     lv_obj_t* who = ui::paragraph(p.body, "Waiting for a computer...", ui::fonts().body, ui::kText);
-    auto approver = std::make_shared<wingsi::adb::Approver>();
+    auto approver = std::make_shared<hosnext::adb::Approver>();
     auto reply = [approver, who](bool allow) {
         if (approver->poll().empty()) return;
         approver->answer(allow);
@@ -916,7 +916,7 @@ void trustScreen() {
 }
 
 void developerScreen() {
-    namespace adb = wingsi::adb;
+    namespace adb = hosnext::adb;
     auto p = ui::page("developer", "back", [] { gUp(); });
     const bool on = adb::enabled();
     // Drawn anew after a change, once the tap that made it is over.
@@ -971,9 +971,9 @@ void developerScreen() {
         return;
     }
     show([wifi] {
-        const WifiStatus s = wingsi::wifiStatus();
+        const WifiStatus s = hosnext::wifiStatus();
         const std::string text = s.state != "online" ? "Wi-Fi is not connected"
-                                 : wingsi::adb::wifi() ? "adb connect " + s.address + ":5555"
+                                 : hosnext::adb::wifi() ? "adb connect " + s.address + ":5555"
                                                        : "";
         lv_label_set_text(lv_obj_get_child(wifi, -1), text.c_str());
     });
@@ -997,10 +997,10 @@ void menuScreen() {
              [] { storageScreen(); });
     ui::tile(t, {"This Phone", "What Windows needs", LV_SYMBOL_OK, ui::kGreen},
              [] { checkScreen(); });
-    ui::tile(t, {"Graphics", GetProperty("persist.wingsi.gpu", "") == "0" ? "Software" : "Automatic",
+    ui::tile(t, {"Graphics", GetProperty("persist.hosnext.gpu", "") == "0" ? "Software" : "Automatic",
                  LV_SYMBOL_IMAGE, ui::kMagenta},
              [] { gUp = up; graphicsScreen(); });
-    ui::tile(t, {"Developer", wingsi::adb::enabled() ? "ADB is on" : "ADB is off",
+    ui::tile(t, {"Developer", hosnext::adb::enabled() ? "ADB is on" : "ADB is off",
                  LV_SYMBOL_USB, ui::kSteel},
              [] { gUp = up; developerScreen(); });
     ui::tile(t, {"Power", "Restart, turn off", LV_SYMBOL_POWER, ui::kDanger},
@@ -1008,7 +1008,7 @@ void menuScreen() {
     ui::tile(t, {"About", "By techyminati, GPL", LV_SYMBOL_LIST, ui::kSteel},
              [] { gUp = up; aboutScreen(); });
     show([wifi] {
-        const WifiStatus s = wingsi::wifiStatus();
+        const WifiStatus s = hosnext::wifiStatus();
         lv_label_set_text(lv_obj_get_child(wifi, -1),
                           s.state == "online" ? s.ssid.c_str() : "Not connected");
     });
@@ -1016,11 +1016,11 @@ void menuScreen() {
 
 // ---- the splash ----
 
-// The name in the middle of a black screen: the splash, and what wingsi-logo keeps up.
+// The name in the middle of a black screen: the splash, and what hosnext-logo keeps up.
 void drawName() {
     lv_obj_t* s = lv_screen_active();
     lv_obj_set_style_bg_color(s, lv_color_black(), 0);
-    lv_obj_t* name = ui::label(s, "winGSI", ui::fonts().huge, ui::kText);
+    lv_obj_t* name = ui::label(s, "HosNextGSI", ui::fonts().huge, ui::kText);
     lv_obj_center(name);
     lv_obj_t* line = lv_obj_create(s);
     lv_obj_remove_style_all(line);
@@ -1086,16 +1086,16 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--logo")) logo = true;
     }
     signal(SIGPIPE, SIG_IGN);
-    // For testing from adb: setprop wingsi.recovery.show 1.
-    forced |= GetProperty("wingsi.recovery.show", "") == "1";
-    gLanguage = &wingsi::languageFor(GetProperty("persist.wingsi.language", ""));
-    if (GetProperty("persist.wingsi.system", "") == "mobile") gSystem = System::kMobile;
+    // For testing from adb: setprop hosnext.recovery.show 1.
+    forced |= GetProperty("hosnext.recovery.show", "") == "1";
+    gLanguage = &hosnext::languageFor(GetProperty("persist.hosnext.language", ""));
+    if (GetProperty("persist.hosnext.system", "") == "mobile") gSystem = System::kMobile;
     if (!logo) settle();
     gFirstRun = !installed();
     // Opened first, so that a press while the screen is coming up counts.
     if (!logo) gInput.open(1, 1);
     // The logo lies under the recovery screen: it is what shows once that has ended.
-    if (!gDisplay.open(logo ? "winGSILogo" : "winGSIRecovery", logo ? 0x3fffffff : 0x40000001))
+    if (!gDisplay.open(logo ? "HosNextGSILogo" : "HosNextGSIRecovery", logo ? 0x3fffffff : 0x40000001))
         return 1;
 
     lv_init();
@@ -1110,11 +1110,11 @@ int main(int argc, char** argv) {
     lv_indev_set_read_cb(touch, readTouch);
     if (!ui::init(gDisplay.width(), gDisplay.height(), gFonts.c_str())) return 1;
     if (logo) {
-        // Until Windows has drawn (wingsi-display) or the menu is up; never for good.
+        // Until Windows has drawn (hosnext-display) or the menu is up; never for good.
         drawName();
         lv_refr_now(nullptr);
         const uint32_t start = millis();
-        while (GetProperty("wingsi.boot.ok", "").empty() && millis() - start < 180000)
+        while (GetProperty("hosnext.boot.ok", "").empty() && millis() - start < 180000)
             usleep(50000);
         gDisplay.close();
         return 0;
@@ -1127,8 +1127,8 @@ int main(int argc, char** argv) {
     }
     // The setup or the menu it is: the boot animation under it is only work now.
     SetProperty("service.bootanim.exit", "1");
-    // Something the user can work with is up: init may count the boot (wingsi-watch).
-    if (!unfit) SetProperty("wingsi.boot.ok", "recovery");
+    // Something the user can work with is up: init may count the boot (hosnext-watch).
+    if (!unfit) SetProperty("hosnext.boot.ok", "recovery");
     lv_obj_clean(lv_screen_active());
     gInput.open(gDisplay.width(), gDisplay.height());
     // A finger wobbles more on a dense screen than LVGL's few pixels.

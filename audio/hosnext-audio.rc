@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Stands in for system_server towards audioserver, which waits for it (services.cpp).
-service wingsi-audio-services /system_ext/bin/wingsi-audio-services
+service hosnext-audio-services /system_ext/bin/hosnext-audio-services
     user system
     group system audio input
     capabilities SYS_NICE
@@ -9,4 +9,4 @@ service wingsi-audio-services /system_ext/bin/wingsi-audio-services
 
 # Before the Windows session: pntsound, which the kernel starts, needs audioserver up.
 on nonencrypted
-    start wingsi-audio-services
+    start hosnext-audio-services

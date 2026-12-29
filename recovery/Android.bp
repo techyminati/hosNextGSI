@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// winGSI Recovery: first-run setup (Wi-Fi, Windows) and recovery, with no framework.
+// HosNextGSI Recovery: first-run setup (Wi-Fi, Windows) and recovery, with no framework.
 cc_defaults {
-    name: "wingsi_recovery_defaults",
+    name: "hosnext_recovery_defaults",
     system_ext_specific: true,
     compile_multilib: "64",
     cflags: [
@@ -14,8 +14,8 @@ cc_defaults {
 
 // Screen and input without the framework; also for whatever else is to draw here.
 cc_library_static {
-    name: "libwingsi_host",
-    defaults: ["wingsi_recovery_defaults"],
+    name: "libhosnext_host",
+    defaults: ["hosnext_recovery_defaults"],
     srcs: [
         "host/display.cpp",
         "host/input.cpp",
@@ -32,9 +32,9 @@ cc_library_static {
 }
 
 cc_binary {
-    name: "wingsi-wifi",
+    name: "hosnext-wifi",
     defaults: [
-        "wingsi_recovery_defaults",
+        "hosnext_recovery_defaults",
         "netd_aidl_interface_lateststable_cpp_static",
     ],
     srcs: [
@@ -67,7 +67,7 @@ cc_binary {
 
 // Which mode the Wi-Fi chip is put in (wifi/mode.h).
 cc_test_host {
-    name: "wingsi_wifi_mode_test",
+    name: "hosnext_wifi_mode_test",
     gtest: false,
     srcs: ["wifi/mode_test.cpp"],
     cflags: [
@@ -78,8 +78,8 @@ cc_test_host {
 }
 
 cc_library_static {
-    name: "libwingsi_lvgl",
-    defaults: ["wingsi_recovery_defaults"],
+    name: "libhosnext_lvgl",
+    defaults: ["hosnext_recovery_defaults"],
     srcs: ["third_party/lvgl/src/**/*.c"],
     cflags: [
         "-DLV_CONF_PATH=\"lv_conf.h\"",
@@ -96,8 +96,8 @@ cc_library_static {
 }
 
 cc_binary {
-    name: "wingsi-recovery",
-    defaults: ["wingsi_recovery_defaults"],
+    name: "hosnext-recovery",
+    defaults: ["hosnext_recovery_defaults"],
     srcs: [
         "ui/adb.cpp",
         "ui/checks.cpp",
@@ -107,8 +107,8 @@ cc_binary {
     ],
     cflags: ["-DLV_CONF_PATH=\"lv_conf.h\""],
     static_libs: [
-        "libwingsi_host",
-        "libwingsi_lvgl",
+        "libhosnext_host",
+        "libhosnext_lvgl",
     ],
     shared_libs: [
         "libbase",
@@ -122,7 +122,7 @@ cc_binary {
         "libutils",
     ],
     required: [
-        "wingsi-wifi",
+        "hosnext-wifi",
         "Selawik-Regular.ttf",
         "Selawik-Semibold.ttf",
         "Selawik-Light.ttf",
@@ -132,20 +132,20 @@ cc_binary {
 prebuilt_etc {
     name: "Selawik-Regular.ttf",
     src: "third_party/selawik/Selawik-Regular.ttf",
-    sub_dir: "wingsi/fonts",
+    sub_dir: "hosnext/fonts",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
     name: "Selawik-Semibold.ttf",
     src: "third_party/selawik/Selawik-Semibold.ttf",
-    sub_dir: "wingsi/fonts",
+    sub_dir: "hosnext/fonts",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
     name: "Selawik-Light.ttf",
     src: "third_party/selawik/Selawik-Light.ttf",
-    sub_dir: "wingsi/fonts",
+    sub_dir: "hosnext/fonts",
     system_ext_specific: true,
 }

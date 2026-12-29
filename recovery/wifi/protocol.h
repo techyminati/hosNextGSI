@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// How wingsi-recovery asks wingsi-wifi. One request per connection to the abstract socket
+// How hosnext-recovery asks hosnext-wifi. One request per connection to the abstract socket
 // kSocket, root only. A request is one line, its fields separated by tabs; SSIDs and
 // passphrases go as hex, so that no byte of theirs can be a separator.
 //
@@ -21,9 +21,9 @@
 
 #include <string>
 
-namespace wingsi {
+namespace hosnext {
 
-inline constexpr char kSocket[] = "wingsi.wifi";
+inline constexpr char kSocket[] = "hosnext.wifi";
 
 inline std::string toHex(const std::string& s) {
     static const char digits[] = "0123456789abcdef";
@@ -42,4 +42,4 @@ inline std::string fromHex(const std::string& s) {
     return out;
 }
 
-}  // namespace wingsi
+}  // namespace hosnext

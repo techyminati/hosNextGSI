@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Installed only with WINGSI_SLIM=daemons (slim.mk), and even then stops nothing by itself.
+// Installed only with HOSNEXT_SLIM=daemons (slim.mk), and even then stops nothing by itself.
 prebuilt_etc {
-    name: "init.wingsi-slim.rc",
-    src: "init.wingsi-slim.rc",
+    name: "init.hosnext-slim.rc",
+    src: "init.hosnext-slim.rc",
     sub_dir: "init",
     system_ext_specific: true,
 }

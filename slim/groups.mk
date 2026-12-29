@@ -4,16 +4,16 @@
 # belong here: their libraries drop out by themselves, and a library that something kept
 # still needs must stay. Check a change with check.sh.
 
-WINGSI_SLIM_GROUPS := virt mainline media radios art framework fonts tools
+HOSNEXT_SLIM_GROUPS := virt mainline media radios art framework fonts tools
 
 # Virtual machines (pKVM). libavf.so, one of the libraries open to vendors, goes with them.
-WINGSI_SLIM_virt := \
+HOSNEXT_SLIM_virt := \
     com.android.virt \
     com.android.compos \
     com.android.hardware.biometrics.fingerprint.virtual \
 
 # Mainline APEXes that hold Java services and apps.
-WINGSI_SLIM_mainline := \
+HOSNEXT_SLIM_mainline := \
     com.android.adservices \
     com.android.apex.cts.shim.v1_prebuilt \
     com.android.appsearch \
@@ -36,20 +36,20 @@ WINGSI_SLIM_mainline := \
     com.android.uwb \
     com.android.webapp \
 
-# Software codecs, extractors and transcoding. Sound is PCM and does not use them, and winGSI
+# Software codecs, extractors and transcoding. Sound is PCM and does not use them, and HosNextGSI
 # has no video path yet. mediaserver from the system image stays, and no group may drop it.
-WINGSI_SLIM_media := \
+HOSNEXT_SLIM_media := \
     com.android.media \
     com.android.media.swcodec \
 
 # The Bluetooth stack and Wi-Fi's framework half. Bluetooth is planned and needs the first.
 # Our Wi-Fi uses the vendor's supplicant, neither of these.
-WINGSI_SLIM_radios := \
+HOSNEXT_SLIM_radios := \
     com.android.bt \
     com.android.wifi \
 
 # The Java runtime.
-WINGSI_SLIM_art := \
+HOSNEXT_SLIM_art := \
     com.android.art \
     com.android.art.debug \
     app_process \
@@ -57,7 +57,7 @@ WINGSI_SLIM_art := \
 
 # The Java framework, its resources, the shell commands written in Java, the JNI libraries
 # only it loads and the last apps.
-WINGSI_SLIM_framework := \
+HOSNEXT_SLIM_framework := \
     framework-minus-apex \
     framework-minus-apex-install-dependencies \
     framework-res \
@@ -129,10 +129,10 @@ WINGSI_SLIM_framework := \
     UsbDisableDebugger \
 
 # Android's fonts (fonts.mk). Windows draws with its own fonts.
-include device/wingsi/slim/fonts.mk
+include device/hosnext/slim/fonts.mk
 
 # Comforts LineageOS adds for a shell. Not Android overhead; keep them while debugging.
-WINGSI_SLIM_tools := \
+HOSNEXT_SLIM_tools := \
     bash \
     htop \
     nano \

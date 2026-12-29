@@ -14,15 +14,15 @@ service zygote_secondary /system/bin/true
 
 on post-fs-data
     # Device-encrypted: readable at boot, with nobody there to unlock user storage.
-    mkdir /data/wingsi 0771 2900 2900 encryption=Require
-    mkdir /data/wingsi/tmp 0770 2900 2900
-    mkdir /data/wingsi/download 0770 2900 2900
-    start wingsi-recovery
+    mkdir /data/hosnext 0771 2900 2900 encryption=Require
+    mkdir /data/hosnext/tmp 0770 2900 2900
+    mkdir /data/hosnext/download 0770 2900 2900
+    start hosnext-recovery
 
 # Windows' session, on PocketNT's kernel or WinDroid's, as an unprivileged user (2900, plus inet for Windows' sockets). The su
 # domain is permissive and exists only on userdebug and eng: bring-up only. As many files as an
 # Android app may have open: each Windows program is a process of the session's.
-service wingsi-kernel /system_ext/bin/wingsi-boot
+service hosnext-kernel /system_ext/bin/hosnext-boot
     user 2900
     group 2900 inet
     seclabel u:r:su:s0
@@ -31,7 +31,7 @@ service wingsi-kernel /system_ext/bin/wingsi-boot
     oneshot
 
 # Wi-Fi without the framework: joins the saved network, for the setup and then for Windows.
-service wingsi-wifi /system_ext/bin/wingsi-wifi
+service hosnext-wifi /system_ext/bin/hosnext-wifi
     user root
     group root inet net_admin net_raw wifi
     seclabel u:r:su:s0
@@ -39,8 +39,8 @@ service wingsi-wifi /system_ext/bin/wingsi-wifi
 
 # First-run setup and recovery, at every boot: ends at once, after a moment for Volume Down,
 # when there is nothing to do. Windows starts once it has ended, however it ended.
-# Through wingsi-recovery-wait: a touch driver may load after post-fs-data (Pixels).
-service wingsi-recovery /system_ext/bin/wingsi-recovery-wait
+# Through hosnext-recovery-wait: a touch driver may load after post-fs-data (Pixels).
+service hosnext-recovery /system_ext/bin/hosnext-recovery-wait
     user root
     group root input graphics inet
     seclabel u:r:su:s0
@@ -48,77 +48,77 @@ service wingsi-recovery /system_ext/bin/wingsi-recovery-wait
     oneshot
 
 # The name stays on screen from the splash until Windows draws, so that nothing goes black.
-service wingsi-logo /system_ext/bin/wingsi-recovery --logo
+service hosnext-logo /system_ext/bin/hosnext-recovery --logo
     user root
     group root graphics
     seclabel u:r:su:s0
     disabled
     oneshot
 
-on property:init.svc.wingsi-recovery=running
-    start wingsi-logo
+on property:init.svc.hosnext-recovery=running
+    start hosnext-logo
 
-on property:init.svc.wingsi-recovery=stopped
-    start wingsi-kernel
+on property:init.svc.hosnext-recovery=stopped
+    start hosnext-kernel
 
 # Say the boot is over, as system_server would. Vendors hold some things back until then:
 # some cap every CPU at 1.5 GHz from zygote-start, and sets up no zram.
-on property:init.svc.wingsi-recovery=stopped
+on property:init.svc.hosnext-recovery=stopped
     setprop sys.boot_completed 1
     setprop dev.bootcomplete 1
 
-# ADB, which Recovery's Developer screen switches (recovery/ui/adb.cpp). persist.wingsi.adb is the
+# ADB, which Recovery's Developer screen switches (recovery/ui/adb.cpp). persist.hosnext.adb is the
 # user's choice; without one, the build's (device.mk): off.
 on boot
-    setprop wingsi.adb ${persist.wingsi.adb:-unset}
+    setprop hosnext.adb ${persist.hosnext.adb:-unset}
 
 on nonencrypted
-    setprop wingsi.adb ${persist.wingsi.adb:-unset}
+    setprop hosnext.adb ${persist.hosnext.adb:-unset}
 
-on property:wingsi.adb=unset
-    setprop wingsi.adb ${ro.wingsi.adb.default:-0}
+on property:hosnext.adb=unset
+    setprop hosnext.adb ${ro.hosnext.adb.default:-0}
 
-on property:persist.wingsi.adb=*
-    setprop wingsi.adb ${persist.wingsi.adb}
+on property:persist.hosnext.adb=*
+    setprop hosnext.adb ${persist.hosnext.adb}
 
-on property:wingsi.adb=1
+on property:hosnext.adb=1
     setprop sys.usb.config adb
     start adbd
 
-on property:wingsi.adb=0
+on property:hosnext.adb=0
     stop adbd
     setprop sys.usb.config none
 
 # Whatever else turns it on (init.usb.rc, from persist.sys.usb.config) is undone.
-on property:sys.usb.config=adb && property:wingsi.adb=0
+on property:sys.usb.config=adb && property:hosnext.adb=0
     setprop sys.usb.config none
 
-on property:init.svc.adbd=running && property:wingsi.adb=0
+on property:init.svc.adbd=running && property:hosnext.adb=0
     stop adbd
 
-on property:persist.wingsi.adb.wifi=1
+on property:persist.hosnext.adb.wifi=1
     setprop service.adb.tcp.port 5555
 
-on property:persist.wingsi.adb.wifi=0
+on property:persist.hosnext.adb.wifi=0
     setprop service.adb.tcp.port 0
 
 on nonencrypted
-    write /sys/power/wake_lock wingsi
+    write /sys/power/wake_lock hosnext
     # Keep the kernel's chatter off the serial console: printing it is done in the caller, and a
     # Wi-Fi driver that warns about every few packets (500 lines a second have been seen)
     # then loses seven eighths of its speed. dmesg still has everything.
     write /proc/sys/kernel/printk 4
-    start wingsi-wifi
+    start hosnext-wifi
 
 # Storage statistics for system_server, which does not run: it only crashes here.
 on property:init.svc.storaged=running
     stop storaged
 
 # No system_server to do it: keep the bootloader from falling back to the other slot, once
-# Windows' picture or winGSI Recovery's screens have been up for a minute (wingsi-watch).
-on property:wingsi.boot.ok=*
-    exec_background u:r:su:s0 root root -- /system_ext/bin/wingsi-watch healthy
+# Windows' picture or HosNextGSI Recovery's screens have been up for a minute (hosnext-watch).
+on property:hosnext.boot.ok=*
+    exec_background u:r:su:s0 root root -- /system_ext/bin/hosnext-watch healthy
 
-# PocketNT's session ended by itself (wingsi-boot): start it again, with a limit.
-on property:wingsi.ended=*
-    exec_background u:r:su:s0 root root -- /system_ext/bin/wingsi-watch ended ${wingsi.ended}
+# PocketNT's session ended by itself (hosnext-boot): start it again, with a limit.
+on property:hosnext.ended=*
+    exec_background u:r:su:s0 root root -- /system_ext/bin/hosnext-watch ended ${hosnext.ended}

@@ -121,7 +121,7 @@ Result fetch(std::string url, int out, uint64_t& size, std::string& why) {
 
         Fd s{dial(host, port, why)};
         if (s.fd < 0) return Result::kRetry;
-        std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + authority + "\r\nUser-Agent: wingsi-setup\r\nConnection: close\r\n";
+        std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + authority + "\r\nUser-Agent: hosnext-setup\r\nConnection: close\r\n";
         if (have) req += "Range: bytes=" + std::to_string(have) + "-\r\n";
         req += "\r\n";
         for (size_t k = 0; k < req.size();) {

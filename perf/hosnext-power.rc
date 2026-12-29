@@ -1,11 +1,11 @@
 # The power HAL's hints that system_server would give (powerd.cpp). Mode LAUNCH while the
 # screen is touched and while frames go on being drawn after it, and a utilisation floor.
 # Without LAUNCH a GPU can stay at its lowest clock.
-service wingsi-power /system_ext/bin/wingsi-power --mode 5 --uclamp 300 --hold 1500
+service hosnext-power /system_ext/bin/hosnext-power --mode 5 --uclamp 300 --hold 1500
     user root
     group root input
     seclabel u:r:su:s0
     disabled
 
-on property:init.svc.wingsi-recovery=stopped
-    start wingsi-power
+on property:init.svc.hosnext-recovery=stopped
+    start hosnext-power

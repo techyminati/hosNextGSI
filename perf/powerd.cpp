@@ -1,9 +1,9 @@
-// wingsi-power: what system_server tells the power HAL, for a phone that runs Windows
+// hosnext-power: what system_server tells the power HAL, for a phone that runs Windows
 // (PocketNT) without it.
 // Only android.hardware.power is used (AIDL: the vendors this image runs on have no other);
 // nothing here knows the vendor.
 //
-//   wingsi-power [--boost] [--mode N]... [--uclamp N] [--proc NAME]... [--active SECONDS]
+//   hosnext-power [--boost] [--mode N]... [--uclamp N] [--proc NAME]... [--active SECONDS]
 //
 // Always sets the INTERACTIVE mode, as PowerManagerService does. The rest applies while the
 // screen is being touched and a while after it (--hold, 3 s), and then for as long as frames
@@ -11,7 +11,7 @@
 //   --boost    the INTERACTION and DISPLAY_UPDATE_IMMINENT boosts, repeated
 //   --mode N   holds the Mode numbered N (Mode.aidl)
 //   --uclamp N the scheduler's own request, on any vendor: N of 1024 as the least utilisation
-//              of the threads of pntgpu, wingsi-display, every Windows process (pocketnt) and
+//              of the threads of pntgpu, hosnext-display, every Windows process (pocketnt) and
 //              those named with --proc, so that their CPUs are fast from the first frame
 // --active SECONDS counts as touched for that long and then exits: for measurements.
 #include <aidl/android/hardware/power/IPower.h>
@@ -153,7 +153,7 @@ static int64_t cpuTicks(int32_t pid) {
     return user + system;
 }
 
-// Whether frames are being drawn: pntgpu and wingsi-display together used a fifth of a CPU or
+// Whether frames are being drawn: pntgpu and hosnext-display together used a fifth of a CPU or
 // more over the last quarter second. An idle screen's frames do not add up to that.
 struct Drawing {
     std::vector<int32_t> pids;
@@ -167,7 +167,7 @@ struct Drawing {
     }
 
     void start(int64_t now) {
-        pids = processes({"pntgpu", "wingsi-display"});
+        pids = processes({"pntgpu", "hosnext-display"});
         at = now;
         ticks = used();
         busy = false;
@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
     int64_t hold = 3000000000LL, cap = 5000000000LL;
     int clamp = 0;
     std::vector<Mode> modes;
-    std::vector<std::string> names = {"pntgpu", "wingsi-display", "pocketnt"};
+    std::vector<std::string> names = {"pntgpu", "hosnext-display", "pocketnt"};
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         const char* v = i + 1 < argc ? argv[i + 1] : "";

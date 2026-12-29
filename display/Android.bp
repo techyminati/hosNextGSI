@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Windows on the device's own screen, with no framework.
 cc_binary {
-    name: "wingsi-display",
+    name: "hosnext-display",
     system_ext_specific: true,
     compile_multilib: "64",
     srcs: [
@@ -32,12 +32,12 @@ cc_binary {
         "libutils",
     ],
     static_libs: ["android.hardware.light-V2-ndk"],
-    init_rc: ["wingsi-display.rc"],
+    init_rc: ["hosnext-display.rc"],
 }
 
 // The touch gestures (touch.h).
 cc_test_host {
-    name: "wingsi_touch_test",
+    name: "hosnext_touch_test",
     gtest: false,
     srcs: ["touch_test.cpp"],
     cflags: [
@@ -48,7 +48,7 @@ cc_test_host {
 
 // The link to PocketNT's session (session.h), against a stand-in for it.
 cc_test_host {
-    name: "wingsi_session_test",
+    name: "hosnext_session_test",
     gtest: false,
     srcs: [
         "session.cpp",
@@ -63,7 +63,7 @@ cc_test_host {
 
 // What Windows 10 Mobile hears of the phone (phone.h), and where its picture is (fit.h).
 cc_test_host {
-    name: "wingsi_phone_test",
+    name: "hosnext_phone_test",
     gtest: false,
     srcs: ["phone_test.cpp"],
     cpp_std: "c++20",
@@ -75,7 +75,7 @@ cc_test_host {
 
 // The memory in which it hands over its sound (ring.h).
 cc_test_host {
-    name: "wingsi_ring_test",
+    name: "hosnext_ring_test",
     gtest: false,
     srcs: ["ring_test.cpp"],
     cpp_std: "c++20",

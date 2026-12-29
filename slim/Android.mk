@@ -4,16 +4,16 @@
 LOCAL_PATH := $(call my-dir)
 include $(LOCAL_PATH)/groups.mk
 
-define wingsi-slim-group
+define hosnext-slim-group
 include $$(CLEAR_VARS)
-LOCAL_MODULE := WingsiSlim-$(1)
+LOCAL_MODULE := HosnextSlim-$(1)
 LOCAL_MODULE_CLASS := APPS
 LOCAL_MODULE_TAGS := optional
-LOCAL_OVERRIDES_PACKAGES := $$(WINGSI_SLIM_$(1))
+LOCAL_OVERRIDES_PACKAGES := $$(HOSNEXT_SLIM_$(1))
 LOCAL_UNINSTALLABLE_MODULE := true
 LOCAL_CERTIFICATE := PRESIGNED
 LOCAL_SRC_FILES := /dev/null
 include $$(BUILD_PREBUILT)
 endef
 
-$(foreach g,$(WINGSI_SLIM_GROUPS),$(eval $(call wingsi-slim-group,$(g))))
+$(foreach g,$(HOSNEXT_SLIM_GROUPS),$(eval $(call hosnext-slim-group,$(g))))

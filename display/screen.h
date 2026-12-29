@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The phone's screen for wingsi-display: SurfaceFlinger without a framework.
+// The phone's screen for hosnext-display: SurfaceFlinger without a framework.
 #pragma once
 
 #include <stdint.h>
 
 #include "session.h"
 
-namespace wingsi::screen {
+namespace hosnext::screen {
 
 struct Mode {
     int width = 0, height = 0;
@@ -35,4 +35,4 @@ void toPicture(float u, float v, int width, int height, int* x, int* y);
 void power(bool on);
 void brightness(float level);  // 0..1
 
-}  // namespace wingsi::screen
+}  // namespace hosnext::screen

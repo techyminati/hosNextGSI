@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// wingsi-audio-services: what audioserver needs from system_server, which this image does not
+// hosnext-audio-services: what audioserver needs from system_server, which this image does not
 // have. audioserver registers media.audio_flinger only once "activity" and "sensor_privacy"
 // answer, and lets an app open a stream only once system_server has told it that app's
 // package and permissions. This stands in for both: nothing is restricted, and only the
@@ -10,7 +10,7 @@
 // Cameras and codecs need two more: "processinfo", without which no camera opens, and
 // "media.camera.proxy", without which cameraserver takes the camera for disabled by policy.
 
-#define LOG_TAG "wingsi-audio-services"
+#define LOG_TAG "hosnext-audio-services"
 
 #include <android/media/IAudioPolicyService.h>
 #include <android/os/BnProcessInfoService.h>
@@ -38,7 +38,7 @@ using com::android::media::permission::UidPackageState;
 
 namespace {
 
-constexpr int kAppUid = 2900;  // the session's user (rootdir/init.wingsi.rc)
+constexpr int kAppUid = 2900;  // the session's user (rootdir/init.hosnext.rc)
 
 // Answers every call with "no exception" and zeros: success, no, none, allowed, granted
 // (PERMISSION_GRANTED and MODE_ALLOWED are both 0). `yes` is the one call that must say 1.
@@ -122,7 +122,7 @@ class PackageNative : public Stub {
         }
         reply->writeInt32(0);
         reply->writeInt32(1);  // one name
-        reply->writeString16(String16("wingsi"));
+        reply->writeString16(String16("hosnext"));
         return OK;
     }
 };
@@ -185,7 +185,7 @@ bool populate(const sp<IBinder>& binder) {
     }
 
     UidPackageState::PackageState package;
-    package.packageName = "dev.wingsi.audio";
+    package.packageName = "dev.hosnext.audio";
     package.targetSdk = __ANDROID_API_FUTURE__;
     package.isPlaybackCaptureAllowed = false;
     package.pccId = -1;

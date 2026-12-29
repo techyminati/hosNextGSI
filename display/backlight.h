@@ -8,7 +8,7 @@
 
 #include <algorithm>
 
-namespace wingsi {
+namespace hosnext {
 
 // The HAL's colour, a grey, for a brightness from 0 to 1. 0 only for a screen that is off:
 // BrightnessSynchronizer's scale starts at 1.
@@ -20,4 +20,4 @@ inline uint32_t backlightColor(float level, bool on) {
 // False if no lights HAL took it.
 bool setBacklight(float level, bool on);
 
-}  // namespace wingsi
+}  // namespace hosnext

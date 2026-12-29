@@ -2,7 +2,7 @@
 // The calls and their order are those of the Wi-Fi service's HIDL half (packages/modules/Wifi:
 // WifiHalHidlImpl, WifiChipHidlImpl, HalDeviceManager).
 
-#define LOG_TAG "wingsi-wifi"
+#define LOG_TAG "hosnext-wifi"
 
 #include "hidl.h"
 
@@ -13,7 +13,7 @@
 
 #include "mode.h"
 
-namespace wingsi {
+namespace hosnext {
 
 namespace {
 
@@ -125,4 +125,4 @@ bool startHidlWifi(std::string* name) {
     return true;
 }
 
-}  // namespace wingsi
+}  // namespace hosnext

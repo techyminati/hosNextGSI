@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace wingsi {
+namespace hosnext {
 
 struct Network {
     std::string ssid, security;
@@ -25,11 +25,11 @@ WifiStatus wifiStatus();
 bool wifiConnect(const std::string& ssid, const std::string& security, const std::string& pass);
 void wifiForget(const std::string& ssid);
 
-// wingsi-setup, run as uid 2900, and what it has said so far.
+// hosnext-setup, run as uid 2900, and what it has said so far.
 class Setup {
 public:
     ~Setup() { stop(); }
-    // `dir` is /data/wingsi, `target` the language's key (windows.h), or "mobile".
+    // `dir` is /data/hosnext, `target` the language's key (windows.h), or "mobile".
     void start(const std::string& dir, const std::string& bin, const std::string& target);
     void stop();  // the download goes on from here next time
     void poll();
@@ -54,4 +54,4 @@ private:
     double mSampleTime = 0;
 };
 
-}  // namespace wingsi
+}  // namespace hosnext

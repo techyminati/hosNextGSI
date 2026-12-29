@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """What each slimming group takes out of the image, and whether anything kept then misses
-a library. Reads a finished build (without WINGSI_SLIM) and changes nothing.
+a library. Reads a finished build (without HOSNEXT_SLIM) and changes nothing.
 
     check.py TOP VARS [LIST]     TOP: the Android tree; VARS: check.sh's dumpvars output
-                                 LIST: the file_list.txt of a build with WINGSI_SLIM, to
+                                 LIST: the file_list.txt of a build with HOSNEXT_SLIM, to
                                  check what that build really leaves out
 
 A simulation of the build's module selection, not the build: sizes are of files in the
@@ -19,7 +19,7 @@ import sys
 
 top, varsfile = sys.argv[1], sys.argv[2]
 here = os.path.dirname(os.path.abspath(__file__))
-product = 'lineage_gsi_wingsi_arm64'
+product = 'lineage_gsi_hosnext_arm64'
 pre = 'out/target/product/generic_arm64/'
 out = os.path.join(top, pre)
 
@@ -71,7 +71,7 @@ def makelists(path):
         m = re.match(r'(\w+)\s*:=(.*)', line)
         if m:
             lists[m.group(1)] = m.group(2).split()
-        m = re.match(r'include device/wingsi/slim/(\S+)', line)
+        m = re.match(r'include device/hosnext/slim/(\S+)', line)
         if m:
             lists.update(makelists(os.path.join(here, m.group(1))))
     return lists
@@ -134,7 +134,7 @@ for line in open(varsfile):
 pk = [n for k in V if k.startswith('PRODUCT_PACKAGES') for n in V[k]]
 pk += ['com.android.vndk.v%s' % v for v in V.get('PRODUCT_EXTRA_VNDK_VERSIONS', [])]
 pk += ['llndk.libraries.txt']
-pk = [p for p in pk if not p.startswith('WingsiSlim-') and p != 'WingsiRemovePackages']
+pk = [p for p in pk if not p.startswith('HosnextSlim-') and p != 'HosnextRemovePackages']
 apps = makelists(os.path.join(here, '../remove_packages/Android.mk'))['LOCAL_OVERRIDES_PACKAGES']
 groups = makelists(os.path.join(here, 'groups.mk'))
 
@@ -237,16 +237,16 @@ def report(name, names, show, gone=None):
 
 
 show = os.environ.get('SHOW', '').split()
-names = groups['WINGSI_SLIM_GROUPS']
+names = groups['HOSNEXT_SLIM_GROUPS']
 for g in names:
-    report(g, groups['WINGSI_SLIM_' + g], g in show)
+    report(g, groups['HOSNEXT_SLIM_' + g], g in show)
 default = [g for g in names if g not in ('radios', 'tools')]
 acc = []
 for g in default:
-    acc += groups['WINGSI_SLIM_' + g]
+    acc += groups['HOSNEXT_SLIM_' + g]
     report('  cumulative +' + g, acc, False)
-report('all + radios + tools', [m for g in names for m in groups['WINGSI_SLIM_' + g]], False)
-unknown = [m for g in names for m in groups['WINGSI_SLIM_' + g] if m not in pk]
+report('all + radios + tools', [m for g in names for m in groups['HOSNEXT_SLIM_' + g]], False)
+unknown = [m for g in names for m in groups['HOSNEXT_SLIM_' + g] if m not in pk]
 print('listed but not in PRODUCT_PACKAGES:', ' '.join(unknown) or 'none')
 if len(sys.argv) > 3:
     with open(sys.argv[3]) as f:

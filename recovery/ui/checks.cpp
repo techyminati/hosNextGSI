@@ -13,7 +13,7 @@
 
 #include "windows.h"
 
-namespace wingsi {
+namespace hosnext {
 namespace {
 
 long long downloadedBytes(const std::string& data) {
@@ -77,7 +77,7 @@ std::vector<Check> phoneChecks(const std::string& data) {
     if (!e) {
         char text[64];
         snprintf(text, sizeof(text), "%.0f GB free", space.available / 1e9);
-        // An unfinished install takes room that wingsi-setup frees, and it checks again.
+        // An unfinished install takes room that hosnext-setup frees, and it checks again.
         const bool enough =
                 access((data + "/rootfs/Windows/System32/ntdll.dll").c_str(), F_OK) == 0 ||
                 access((data + "/rootfs.new").c_str(), F_OK) == 0 ||
@@ -101,4 +101,4 @@ std::vector<Check> phoneChecks(const std::string& data) {
     return checks;
 }
 
-}  // namespace wingsi
+}  // namespace hosnext

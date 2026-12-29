@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // As Android's LightsService does it.
 
-#define LOG_TAG "wingsi-display"
+#define LOG_TAG "hosnext-display"
 
 #include "backlight.h"
 
@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace wingsi {
+namespace hosnext {
 
 namespace {
 
@@ -49,4 +49,4 @@ bool setBacklight(float level, bool on) {
     return AServiceManager_isDeclared(name.c_str()) && setAidl(name, color);
 }
 
-}  // namespace wingsi
+}  // namespace hosnext

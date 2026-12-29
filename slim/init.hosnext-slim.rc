@@ -1,83 +1,83 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Stops services nothing of ours calls (services from their rc files; none tried on a phone).
-# Each group is off until its property is 1:  setprop persist.wingsi.slim.<group> 1
+# Each group is off until its property is 1:  setprop persist.hosnext.slim.<group> 1
 # Setting it to 0 starts the group's services again.
 # Two triggers per group: the property as loaded or set, and again after class_start.
 # Kept: servicemanager, netd, vold, keystore2, surfaceflinger, audioserver, logd, lmkd,
 # mmd (zram), tombstoned, system_suspend.
 # live.sh reads the stop lines: keep one "on property:...=1" block per group.
 
-on property:persist.wingsi.slim.camera=1
+on property:persist.hosnext.slim.camera=1
     stop cameraserver
 
-on nonencrypted && property:persist.wingsi.slim.camera=1
+on nonencrypted && property:persist.hosnext.slim.camera=1
     stop cameraserver
 
-on property:persist.wingsi.slim.camera=0
+on property:persist.hosnext.slim.camera=0
     start cameraserver
 
-# winGSI has no video path yet, and mediaserver stays. Untried with media.swcodec stopped:
+# HosNextGSI has no video path yet, and mediaserver stays. Untried with media.swcodec stopped:
 # the codec list may wait for the software codecs' store.
-on property:persist.wingsi.slim.codecs=1
+on property:persist.hosnext.slim.codecs=1
     stop mediaextractor
     stop mediametrics
     stop media.swcodec
 
-on nonencrypted && property:persist.wingsi.slim.codecs=1
+on nonencrypted && property:persist.hosnext.slim.codecs=1
     stop mediaextractor
     stop mediametrics
     stop media.swcodec
 
-on property:persist.wingsi.slim.codecs=0
+on property:persist.hosnext.slim.codecs=0
     start mediaextractor
     start mediametrics
     start media.swcodec
 
-on property:persist.wingsi.slim.stats=1
+on property:persist.hosnext.slim.stats=1
     stop statsd
     stop incidentd
     stop storaged
 
-on nonencrypted && property:persist.wingsi.slim.stats=1
+on nonencrypted && property:persist.hosnext.slim.stats=1
     stop statsd
     stop incidentd
     stop storaged
 
 # statsd also starts at zygote-start, which comes before nonencrypted.
-on property:persist.wingsi.slim.stats=0
+on property:persist.hosnext.slim.stats=0
     start statsd
     start incidentd
     start storaged
 
-on property:persist.wingsi.slim.apps=1
+on property:persist.hosnext.slim.apps=1
     stop installd
     stop idmap2d
 
-on nonencrypted && property:persist.wingsi.slim.apps=1
+on nonencrypted && property:persist.hosnext.slim.apps=1
     stop installd
     stop idmap2d
 
-on property:persist.wingsi.slim.apps=0
+on property:persist.hosnext.slim.apps=0
     start installd
     start idmap2d
 
-on property:persist.wingsi.slim.creds=1
+on property:persist.hosnext.slim.creds=1
     stop credstore
     stop gatekeeperd
 
-on nonencrypted && property:persist.wingsi.slim.creds=1
+on nonencrypted && property:persist.hosnext.slim.creds=1
     stop credstore
     stop gatekeeperd
 
-on property:persist.wingsi.slim.creds=0
+on property:persist.hosnext.slim.creds=0
     start credstore
     start gatekeeperd
 
-on property:persist.wingsi.slim.gpustats=1
+on property:persist.hosnext.slim.gpustats=1
     stop gpu
 
-on nonencrypted && property:persist.wingsi.slim.gpustats=1
+on nonencrypted && property:persist.hosnext.slim.gpustats=1
     stop gpu
 
-on property:persist.wingsi.slim.gpustats=0
+on property:persist.hosnext.slim.gpustats=0
     start gpu

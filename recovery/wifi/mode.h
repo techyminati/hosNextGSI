@@ -2,7 +2,7 @@
 // Which of a Wi-Fi chip's modes to take, for the HAL's AIDL and HIDL types alike.
 #pragma once
 
-namespace wingsi {
+namespace hosnext {
 
 // The first mode in which there can be a station; null: none.
 template <class Modes, class Type>
@@ -19,4 +19,4 @@ auto stationMode(const Modes& modes, Type station) -> decltype(&*modes.begin()) 
     return nullptr;
 }
 
-}  // namespace wingsi
+}  // namespace hosnext

@@ -25,10 +25,10 @@
 
 using android::base::Split;
 
-namespace wingsi {
+namespace hosnext {
 namespace {
 
-constexpr uid_t kWingsiUid = 2900;
+constexpr uid_t kHosnextUid = 2900;
 constexpr gid_t kInetGid = 3003;
 
 std::string ask(const std::string& request) {
@@ -40,7 +40,7 @@ std::string ask(const std::string& request) {
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     std::string reply;
     const std::string line = request + "\n";
-    // The name is anyone's to take while wingsi-wifi is not up, and passwords go over it.
+    // The name is anyone's to take while hosnext-wifi is not up, and passwords go over it.
     ucred peer{};
     socklen_t size = sizeof(peer);
     if (connect(fd, reinterpret_cast<sockaddr*>(&a), len) == 0 &&
@@ -106,11 +106,11 @@ void Setup::start(const std::string& dir, const std::string& bin, const std::str
     // Testing only, on a debuggable build: the image from a server nearby instead of
     // Microsoft's.
     const std::string url = android::base::GetBoolProperty("ro.debuggable", false)
-                                    ? android::base::GetProperty("persist.wingsi.image_url", "")
+                                    ? android::base::GetProperty("persist.hosnext.image_url", "")
                                     : "";
     std::vector<std::string> args = {"-dir", dir, "-bin", bin, "-target", target};
     if (!url.empty()) args.insert(args.end(), {"-url", url});
-    run(bin + "/wingsi-setup", args);
+    run(bin + "/hosnext-setup", args);
 }
 
 void Setup::run(const std::string& program, const std::vector<std::string>& arguments) {
@@ -129,7 +129,7 @@ void Setup::run(const std::string& program, const std::vector<std::string>& argu
     if (mPid == 0) {
         dup2(pipes[1], STDOUT_FILENO);
         const gid_t groups[] = {kInetGid};
-        if (setgroups(1, groups) != 0 || setgid(kWingsiUid) != 0 || setuid(kWingsiUid) != 0) {
+        if (setgroups(1, groups) != 0 || setgid(kHosnextUid) != 0 || setuid(kHosnextUid) != 0) {
             _exit(126);
         }
         prctl(PR_SET_PDEATHSIG, SIGTERM);  // after setuid, which clears it
@@ -220,4 +220,4 @@ void Setup::line(const std::string& l) {
     }
 }
 
-}  // namespace wingsi
+}  // namespace hosnext

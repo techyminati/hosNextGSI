@@ -155,7 +155,7 @@ Page page(const std::string& title, const std::string& back, std::function<void(
     plain(bar);
     lv_obj_set_size(bar, LV_PCT(100), pt(100));
     if (back.empty()) {
-        lv_obj_align(label(bar, "WINGSI", gFonts.bold, kText), LV_ALIGN_BOTTOM_LEFT, 0, -pt(10));
+        lv_obj_align(label(bar, "HOSNEXT", gFonts.bold, kText), LV_ALIGN_BOTTOM_LEFT, 0, -pt(10));
     } else {
         // Windows 8's: an arrow in a ring, and where it leads.
         lv_obj_t* b = lv_obj_create(bar);

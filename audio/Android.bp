@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // What replaces the framework for sound (docs/platform-services.md, audio).
 cc_binary {
-    name: "wingsi-audio-services",
+    name: "hosnext-audio-services",
     srcs: ["services.cpp"],
     cflags: ["-Wall", "-Werror"],
     defaults: ["latest_android_media_audio_common_types_cpp_shared"],
@@ -20,6 +20,6 @@ cc_binary {
         "process_info_service_aidl-cpp",
     ],
     static_libs: ["audio-permission-aidl-cpp"],
-    init_rc: ["wingsi-audio.rc"],
+    init_rc: ["hosnext-audio.rc"],
     system_ext_specific: true,
 }

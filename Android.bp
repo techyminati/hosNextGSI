@@ -2,177 +2,177 @@
 // PocketNT's binaries are built from pocketnt/ by prebuilt/build.sh. They sit together:
 // pocketnt looks for its helpers beside itself.
 prebuilt_etc {
-    name: "init.wingsi.rc",
-    src: "rootdir/init.wingsi.rc",
+    name: "init.hosnext.rc",
+    src: "rootdir/init.hosnext.rc",
     sub_dir: "init",
     system_ext_specific: true,
 }
 
 sh_binary {
-    name: "wingsi-watch",
-    src: "rootdir/wingsi-watch.sh",
-    filename: "wingsi-watch",
+    name: "hosnext-watch",
+    src: "rootdir/hosnext-watch.sh",
+    filename: "hosnext-watch",
     system_ext_specific: true,
 }
 
 sh_binary {
-    name: "wingsi-recovery-wait",
-    src: "rootdir/wingsi-recovery-wait.sh",
-    filename: "wingsi-recovery-wait",
+    name: "hosnext-recovery-wait",
+    src: "rootdir/hosnext-recovery-wait.sh",
+    filename: "hosnext-recovery-wait",
     system_ext_specific: true,
 }
 
 sh_binary {
-    name: "wingsi-boot",
-    src: "rootdir/wingsi-boot.sh",
-    filename: "wingsi-boot",
+    name: "hosnext-boot",
+    src: "rootdir/hosnext-boot.sh",
+    filename: "hosnext-boot",
     system_ext_specific: true,
 }
 
 cc_defaults {
-    name: "wingsi_prebuilt",
+    name: "hosnext_prebuilt",
     compile_multilib: "64",
     system_ext_specific: true,
-    relative_install_path: "wingsi",
+    relative_install_path: "hosnext",
     check_elf_files: false,
     strip: { none: true },
 }
 
 cc_prebuilt_binary {
     name: "pocketnt",
-    defaults: ["wingsi_prebuilt"],
+    defaults: ["hosnext_prebuilt"],
     srcs: ["prebuilt/pocketnt"],
 }
 
 cc_prebuilt_binary {
     name: "pntgpu",
-    defaults: ["wingsi_prebuilt"],
+    defaults: ["hosnext_prebuilt"],
     srcs: ["prebuilt/pntgpu"],
 }
 
 cc_prebuilt_binary {
     name: "pntvk",
-    defaults: ["wingsi_prebuilt"],
+    defaults: ["hosnext_prebuilt"],
     srcs: ["prebuilt/pntvk"],
 }
 
 cc_prebuilt_binary {
     name: "pntsound",
-    defaults: ["wingsi_prebuilt"],
+    defaults: ["hosnext_prebuilt"],
     srcs: ["prebuilt/pntsound"],
 }
 
 cc_prebuilt_binary {
     name: "pntsetup",
-    defaults: ["wingsi_prebuilt"],
+    defaults: ["hosnext_prebuilt"],
     srcs: ["prebuilt/pntsetup"],
 }
 
 // WinDroid's kernel, for Windows 10 Mobile, and what unpacks its image: built from windroid/ by the
 // same script. They sit apart: its pocketnt looks for a pntgpu of its own beside itself.
 cc_defaults {
-    name: "wingsi_mobile_prebuilt",
-    defaults: ["wingsi_prebuilt"],
-    relative_install_path: "wingsi/mobile",
+    name: "hosnext_mobile_prebuilt",
+    defaults: ["hosnext_prebuilt"],
+    relative_install_path: "hosnext/mobile",
 }
 
 cc_prebuilt_binary {
-    name: "wingsi-mobile-pocketnt",
-    defaults: ["wingsi_mobile_prebuilt"],
+    name: "hosnext-mobile-pocketnt",
+    defaults: ["hosnext_mobile_prebuilt"],
     srcs: ["prebuilt/mobile/pocketnt"],
     stem: "pocketnt",
 }
 
 cc_prebuilt_binary {
-    name: "wingsi-mobile-pntgpu",
-    defaults: ["wingsi_mobile_prebuilt"],
+    name: "hosnext-mobile-pntgpu",
+    defaults: ["hosnext_mobile_prebuilt"],
     srcs: ["prebuilt/mobile/pntgpu"],
     stem: "pntgpu",
 }
 
 cc_prebuilt_binary {
     name: "w10m-pack",
-    defaults: ["wingsi_mobile_prebuilt"],
+    defaults: ["hosnext_mobile_prebuilt"],
     srcs: ["prebuilt/mobile/w10m-pack"],
 }
 
-// PocketNT's own Windows programs, which wingsi-setup and each boot put into Windows.
+// PocketNT's own Windows programs, which hosnext-setup and each boot put into Windows.
 prebuilt_etc {
-    name: "wingsi-pntshell.exe",
+    name: "hosnext-pntshell.exe",
     src: "prebuilt/guest/pntshell.exe",
     filename: "pntshell.exe",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-pntd3d.dll",
+    name: "hosnext-pntd3d.dll",
     src: "prebuilt/guest/pntd3d.dll",
     filename: "pntd3d.dll",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-pntd3d64.dll",
+    name: "hosnext-pntd3d64.dll",
     src: "prebuilt/guest/pntd3d64.dll",
     filename: "pntd3d64.dll",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-pntd3d32.dll",
+    name: "hosnext-pntd3d32.dll",
     src: "prebuilt/guest/pntd3d32.dll",
     filename: "pntd3d32.dll",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-pntaudio.dll",
+    name: "hosnext-pntaudio.dll",
     src: "prebuilt/guest/pntaudio.dll",
     filename: "pntaudio.dll",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-pntaudio64.dll",
+    name: "hosnext-pntaudio64.dll",
     src: "prebuilt/guest/pntaudio64.dll",
     filename: "pntaudio64.dll",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-pntaudio32.dll",
+    name: "hosnext-pntaudio32.dll",
     src: "prebuilt/guest/pntaudio32.dll",
     filename: "pntaudio32.dll",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-pntsxs.dll",
+    name: "hosnext-pntsxs.dll",
     src: "prebuilt/guest/pntsxs.dll",
     filename: "pntsxs.dll",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-pntsxs64.dll",
+    name: "hosnext-pntsxs64.dll",
     src: "prebuilt/guest/pntsxs64.dll",
     filename: "pntsxs64.dll",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }
 
 prebuilt_etc {
-    name: "wingsi-pntsxs32.dll",
+    name: "hosnext-pntsxs32.dll",
     src: "prebuilt/guest/pntsxs32.dll",
     filename: "pntsxs32.dll",
-    sub_dir: "wingsi/guest",
+    sub_dir: "hosnext/guest",
     system_ext_specific: true,
 }

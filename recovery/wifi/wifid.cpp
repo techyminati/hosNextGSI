@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// wingsi-wifi: Wi-Fi with no Android framework. It does what WifiService, IpClient and
+// hosnext-wifi: Wi-Fi with no Android framework. It does what WifiService, IpClient and
 // ConnectivityService would: powers the radio through the vendor's Wi-Fi HAL, drives the
 // vendor's wpa_supplicant by its control socket, gets an address with libnetutils' DHCP
 // client, and makes the network netd's default one so that every program can use it.
 // Saved networks are wpa_supplicant's own configuration file.
 
-#define LOG_TAG "wingsi-wifi"
+#define LOG_TAG "hosnext-wifi"
 
 #include <dirent.h>
 #include <arpa/inet.h>
@@ -66,7 +66,7 @@ namespace {
 
 constexpr char kDir[] = "/data/vendor/wifi/wpa";
 constexpr char kCtrlDir[] = "/data/vendor/wifi/wpa/sockets";
-constexpr char kConf[] = "/data/vendor/wifi/wpa/wingsi.conf";
+constexpr char kConf[] = "/data/vendor/wifi/wpa/hosnext.conf";
 constexpr char kOverlay[] = "/vendor/etc/wifi/wpa_supplicant_overlay.conf";
 constexpr int kNetId = 100;
 constexpr uid_t kWifiUid = 1010;
@@ -99,7 +99,7 @@ public:
         close();
         static std::atomic<int> next{0};
         mFd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-        mLocal = kCtrlDir + "/wingsi_"s + std::to_string(getpid()) + "_" + std::to_string(next++);
+        mLocal = kCtrlDir + "/hosnext_"s + std::to_string(getpid()) + "_" + std::to_string(next++);
         sockaddr_un local{AF_UNIX, {}}, remote{AF_UNIX, {}};
         strlcpy(local.sun_path, mLocal.c_str(), sizeof(local.sun_path));
         strlcpy(remote.sun_path, path.c_str(), sizeof(remote.sun_path));
@@ -165,7 +165,7 @@ std::string decode(const std::string& s) {
         }
         char c = s[++i];
         if (c == 'x' && i + 2 < s.size()) {
-            out += wingsi::fromHex(s.substr(i + 1, 2));
+            out += hosnext::fromHex(s.substr(i + 1, 2));
             i += 2;
         } else {
             out += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == 'e' ? '\x1b' : c;
@@ -183,7 +183,7 @@ void startHal() {
     using namespace aidl::android::hardware::wifi;
     const std::string name = std::string(IWifi::descriptor) + "/default";
     if (!AServiceManager_isDeclared(name.c_str())) {
-        if (!wingsi::startHidlWifi(&gIface)) {
+        if (!hosnext::startHidlWifi(&gIface)) {
             ALOGW("no Wi-Fi HAL; hoping the interface is there already");
         }
         return;
@@ -203,7 +203,7 @@ void startHal() {
     }
     std::vector<IWifiChip::ChipMode> modes;
     chip->getAvailableModes(&modes);
-    if (const auto* mode = wingsi::stationMode(modes, IfaceConcurrencyType::STA)) {
+    if (const auto* mode = hosnext::stationMode(modes, IfaceConcurrencyType::STA)) {
         s = chip->configureChip(mode->id);
         if (!s.isOk()) ALOGW("configureChip: %s", s.getDescription().c_str());
     }
@@ -226,7 +226,7 @@ void removeOldSockets() {
     DIR* dir = opendir(kCtrlDir);
     if (!dir) return;
     while (dirent* e = readdir(dir)) {
-        if (StartsWith(e->d_name, "wingsi_")) unlinkat(dirfd(dir), e->d_name, 0);
+        if (StartsWith(e->d_name, "hosnext_")) unlinkat(dirfd(dir), e->d_name, 0);
     }
     closedir(dir);
 }
@@ -399,7 +399,7 @@ void configure(int attempt) {
     while (attempt == gAttempt) {
         setState("obtaining");
         // Not to be suspended halfway. A wake lock that ends by itself.
-        android::base::WriteStringToFile("wingsi-wifi 30000000000", "/sys/power/wake_lock");
+        android::base::WriteStringToFile("hosnext-wifi 30000000000", "/sys/power/wake_lock");
         ifc_init();
         std::string iface = gIface;
         const int r = do_dhcp(iface.data());
@@ -535,7 +535,7 @@ std::string list() {
     std::string out;
     for (const auto& [ssid, n] : best) {
         out += "NET\t" + std::to_string(n.first) + "\t" + n.second + "\t" +
-               (known.count(ssid) ? "1" : "0") + "\t" + wingsi::toHex(ssid) + "\n";
+               (known.count(ssid) ? "1" : "0") + "\t" + hosnext::toHex(ssid) + "\n";
     }
     return out + "END\n";
 }
@@ -560,7 +560,7 @@ std::string accessPoints() {
     for (const auto& line : Split(command("SCAN_RESULTS"), "\n")) {
         auto f = Split(line, "\t");
         if (f.size() < 5 || f[0].find(':') == std::string::npos) continue;
-        out += "AP\t" + f[0] + "\t" + f[1] + "\t" + f[2] + "\t" + wingsi::toHex(decode(f[4])) + "\n";
+        out += "AP\t" + f[0] + "\t" + f[1] + "\t" + f[2] + "\t" + hosnext::toHex(decode(f[4])) + "\n";
     }
     return out + "END\n";
 }
@@ -572,7 +572,7 @@ std::string addNetwork(const std::string& ssid, const std::string& sec, const st
     auto set = [&](const std::string& k, const std::string& v) {
         return ok("SET_NETWORK " + id + " " + k + " " + v);
     };
-    bool good = set("ssid", wingsi::toHex(ssid)) && set("scan_ssid", "1");
+    bool good = set("ssid", hosnext::toHex(ssid)) && set("scan_ssid", "1");
     if (sec == "open") {
         good = good && set("key_mgmt", "NONE");
     } else if (sec == "owe") {
@@ -702,16 +702,16 @@ std::string handle(const std::string& request) {
     if (f[0] == "APS") return accessPoints();
     if (f[0] == "STATUS") {
         std::lock_guard<std::mutex> l(gLock);
-        return "STATE\t" + gState + "\t" + (gSsid.empty() ? "-" : wingsi::toHex(gSsid)) + "\t" +
+        return "STATE\t" + gState + "\t" + (gSsid.empty() ? "-" : hosnext::toHex(gSsid)) + "\t" +
                (gAddress.empty() ? "-" : gAddress) + "\n";
     }
     if (f[0] == "CONNECT" && f.size() == 4) {
-        const std::string pass = f[3] == "-" ? "" : wingsi::fromHex(f[3]);
-        return connectTo(wingsi::fromHex(f[1]), f[2], pass) ? "OK\n" : "FAIL\n";
+        const std::string pass = f[3] == "-" ? "" : hosnext::fromHex(f[3]);
+        return connectTo(hosnext::fromHex(f[1]), f[2], pass) ? "OK\n" : "FAIL\n";
     }
     if (f[0] == "JOIN" && f.size() == 4) {
-        const std::string pass = f[3] == "-" ? "" : wingsi::fromHex(f[3]);
-        return join(wingsi::fromHex(f[1]), f[2], pass) ? "OK\n" : "FAIL\n";
+        const std::string pass = f[3] == "-" ? "" : hosnext::fromHex(f[3]);
+        return join(hosnext::fromHex(f[1]), f[2], pass) ? "OK\n" : "FAIL\n";
     }
     if (f[0] == "JOINED") {
         std::lock_guard<std::mutex> l(gLock);
@@ -719,7 +719,7 @@ std::string handle(const std::string& request) {
     }
     if (f[0] == "FORGET" && f.size() == 2) {
         const auto known = saved();
-        auto it = known.find(wingsi::fromHex(f[1]));
+        auto it = known.find(hosnext::fromHex(f[1]));
         if (it == known.end()) return "FAIL\n";
         ok("REMOVE_NETWORK " + it->second);
         ok("SAVE_CONFIG");
@@ -731,8 +731,8 @@ std::string handle(const std::string& request) {
 int listenSocket() {
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_un a{AF_UNIX, {}};
-    memcpy(a.sun_path + 1, wingsi::kSocket, strlen(wingsi::kSocket));
-    const socklen_t len = offsetof(sockaddr_un, sun_path) + 1 + strlen(wingsi::kSocket);
+    memcpy(a.sun_path + 1, hosnext::kSocket, strlen(hosnext::kSocket));
+    const socklen_t len = offsetof(sockaddr_un, sun_path) + 1 + strlen(hosnext::kSocket);
     if (bind(fd, reinterpret_cast<sockaddr*>(&a), len) != 0 || listen(fd, 8) != 0) {
         ALOGE("socket: %s", strerror(errno));
         exit(1);

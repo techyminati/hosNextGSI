@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Derived in part from iGSI's display/host.cpp.
-#define LOG_TAG "wingsi-display"
+#define LOG_TAG "hosnext-display"
 
 #include "screen.h"
 
@@ -29,7 +29,7 @@
 using namespace android;
 using Transaction = SurfaceComposerClient::Transaction;
 
-namespace wingsi::screen {
+namespace hosnext::screen {
 namespace {
 
 // Below Recovery's layer (0x40000001), above the boot animation's.
@@ -84,7 +84,7 @@ bool makePicture(int width, int height) {
     if (gPicture != nullptr) Transaction().reparent(gPicture, nullptr).apply();
     gPictureSurface.clear();
     gWidth = gHeight = 0;
-    gPicture = gClient->createSurface(String8("winGSI Windows"), width, height,
+    gPicture = gClient->createSurface(String8("HosNextGSI Windows"), width, height,
                                       PIXEL_FORMAT_RGBA_8888, ISurfaceComposerClient::eOpaque,
                                       gRoot->getHandle());
     if (gPicture == nullptr || !gPicture->isValid()) {
@@ -103,7 +103,7 @@ bool makePicture(int width, int height) {
 }
 
 void makePointer() {
-    gPointer = gClient->createSurface(String8("winGSI pointer"), kArrow, kArrow,
+    gPointer = gClient->createSurface(String8("HosNextGSI pointer"), kArrow, kArrow,
                                       PIXEL_FORMAT_RGBA_8888, ISurfaceComposerClient::eHidden,
                                       gRoot->getHandle());
     if (gPointer == nullptr || !gPointer->isValid()) {
@@ -155,7 +155,7 @@ bool open(int rotation) {
 
     gClient = sp<SurfaceComposerClient>::make();
     // Hidden until there is a picture: Recovery's logo stays until then.
-    gRoot = gClient->createSurface(String8("winGSI"), gSize.width, gSize.height,
+    gRoot = gClient->createSurface(String8("HosNextGSI"), gSize.width, gSize.height,
                                    PIXEL_FORMAT_RGBA_8888,
                                    ISurfaceComposerClient::eOpaque |
                                            ISurfaceComposerClient::eHidden);
@@ -238,7 +238,7 @@ void toPicture(float u, float v, int width, int height, int* x, int* y) {
         *x = *y = 0;
         return;
     }
-    wingsi::toPicture(fitted(width, height), a, b, width, height, panel().width, panel().height, x, y);
+    hosnext::toPicture(fitted(width, height), a, b, width, height, panel().width, panel().height, x, y);
 }
 
 void power(bool on) {
@@ -260,4 +260,4 @@ void brightness(float level) {
     if (status != NO_ERROR) ALOGW("brightness %.2f: error %d", gLevel, status);
 }
 
-}  // namespace wingsi::screen
+}  // namespace hosnext::screen

@@ -1,17 +1,17 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# wingsi-boot: runs the session of the Windows that wingsi-display shows, as init.wingsi.rc starts
-# it: Windows 11 on PocketNT, or Windows 10 Mobile on WinDroid's kernel (persist.wingsi.system,
-# which winGSI Recovery sets). What their apps do for them (PocketNT's Kernel.java, WinDroid's
+# hosnext-boot: runs the session of the Windows that hosnext-display shows, as init.hosnext.rc starts
+# it: Windows 11 on PocketNT, or Windows 10 Mobile on WinDroid's kernel (persist.hosnext.system,
+# which HosNextGSI Recovery sets). What their apps do for them (PocketNT's Kernel.java, WinDroid's
 # Windows.kt) is done here.
-D=${WINGSI_DATA:-/data/wingsi}
-E=${WINGSI_SYSTEM:-/system_ext}
-B=$E/bin/wingsi
+D=${HOSNEXT_DATA:-/data/hosnext}
+E=${HOSNEXT_SYSTEM:-/system_ext}
+B=$E/bin/hosnext
 LOG=$D/tmp
 R=$D/rootfs
 M=$D/mobile         # what is unpacked of windows.w10p: drive C: in c, and what belongs to it
 PACK=$D/mobile.w10p # which Recovery has put there
-system=$(getprop persist.wingsi.system)
+system=$(getprop persist.hosnext.system)
 mkdir -p $LOG $D/cache
 
 if [ "$system" = mobile ]; then
@@ -45,7 +45,7 @@ session() {
         done <$D/environment
     fi
     cd $D
-    $kernel --root $R --log $LOG/pocketnt.log -v --no-console --session wingsi.session "$@" \
+    $kernel --root $R --log $LOG/pocketnt.log -v --no-console --session hosnext.session "$@" \
         >>$LOG/pocketnt.log 2>&1
     status=$?
 }
@@ -64,7 +64,7 @@ mobile() {
         if $B/mobile/w10m-pack unpack $PACK $M --update $how >>$LOG/pocketnt.log 2>&1; then
             [ ! -e $config/POCKETNT.SETUP ] || rm -f $PACK
         else
-            echo "[wingsi] $PACK: not unpacked" >>$LOG/pocketnt.log
+            echo "[hosnext] $PACK: not unpacked" >>$LOG/pocketnt.log
         fi
     fi
     if [ ! -e $M/.w10m-image ]; then
@@ -72,7 +72,7 @@ mobile() {
         return
     fi
     # How many apps that are not in front stay in memory, as WinDroid's app has it.
-    kb=$(sed -n 's/^MemTotal: *\([0-9]*\).*/\1/p' ${WINGSI_MEMINFO:-/proc/meminfo})
+    kb=$(sed -n 's/^MemTotal: *\([0-9]*\).*/\1/p' ${HOSNEXT_MEMINFO:-/proc/meminfo})
     apps=8
     [ ${kb:-0} -ge 6835937 ] || apps=5
     [ ${kb:-0} -ge 4394531 ] || apps=3
@@ -85,10 +85,10 @@ mobile() {
 
 # This image's own Windows programs, where the root has others (Kernel.java, updatePrograms).
 update() {
-    from=$E/etc/wingsi/guest/$1 to=$R/Windows/$2
+    from=$E/etc/hosnext/guest/$1 to=$R/Windows/$2
     [ -f $from ] && [ -d ${to%/*} ] || return
     cmp -s $from $to && return
-    cp $from $to.new && mv -f $to.new $to && echo "[wingsi] updated $2" >>$LOG/pocketnt.log
+    cp $from $to.new && mv -f $to.new $to && echo "[hosnext] updated $2" >>$LOG/pocketnt.log
 }
 
 # Windows 11.
@@ -106,8 +106,8 @@ desktop() {
     update pntaudio32.dll SysWOW64/pntaudio.dll
     update pntsxs32.dll SysWOW64/pntsxs.dll
 
-    size=$($E/bin/wingsi-display --print-size)
-    dpi=$($E/bin/wingsi-display --print-dpi)
+    size=$($E/bin/hosnext-display --print-size)
+    dpi=$($E/bin/hosnext-display --print-dpi)
     export POCKETNT_SCREEN_SIZE=${size:-1080x2400}
     export POCKETNT_DPI=${dpi:-180}
     export POCKETNT_LOG_LIMIT=2000000
@@ -115,18 +115,18 @@ desktop() {
     s=msiserver=3,VSS=3,swprv=3,AppXSvc=3,ClipSVC=3,InstallService=3,LicenseManager=3,Themes=3
     export POCKETNT_SERVICES=$s,Winmgmt=3,EventLog=3,fdPHost=4,SSDPSRV=4,WerSvc=4,lfsvc=4,PhoneSvc=4,WbioSrvc=4
     # Recovery's Graphics Driver: without the GPU, Direct3D is drawn by the CPU (WARP).
-    [ "$(getprop persist.wingsi.gpu)" != 0 ] || export POCKETNT_GPU=0
+    [ "$(getprop persist.hosnext.gpu)" != 0 ] || export POCKETNT_GPU=0
     session $B/pocketnt
 }
 
 if [ "$system" = mobile ]; then mobile; else desktop; fi
 
 # It ended by itself (a stop kills this shell with it). Ends what it left in the service's
-# cgroup, which init does not do for a oneshot, and has init decide (wingsi-watch).
+# cgroup, which init does not do for a oneshot, and has init decide (hosnext-watch).
 cg=$(sed -n 's/^0:://p' /proc/$$/cgroup 2>/dev/null)
 case $cg in
 */pid_*) for p in $(cat /sys/fs/cgroup$cg/cgroup.procs); do
         [ $p = $$ ] || kill -9 $p 2>/dev/null
     done ;;
 esac
-setprop wingsi.ended "$status:$$"
+setprop hosnext.ended "$status:$$"

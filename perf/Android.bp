@@ -1,6 +1,6 @@
-// wingsi-power: the power HAL's hints that system_server would give (powerd.cpp).
+// hosnext-power: the power HAL's hints that system_server would give (powerd.cpp).
 cc_binary {
-    name: "wingsi-power",
+    name: "hosnext-power",
     system_ext_specific: true,
     compile_multilib: "64",
     srcs: ["powerd.cpp"],
@@ -14,5 +14,5 @@ cc_binary {
         "liblog",
         "libutils",
     ],
-    init_rc: ["wingsi-power.rc"],
+    init_rc: ["hosnext-power.rc"],
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// wingsi-setup: downloads Windows 11 from Microsoft and installs it with pntsetup, or installs
+// hosnext-setup: downloads Windows 11 from Microsoft and installs it with pntsetup, or installs
 // Windows 10 Mobile (-target mobile) from the file the user has put into the download folder.
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -166,10 +166,10 @@ std::string edition(const std::string& tool, const std::string& esd) {
     return found;
 }
 
-// winGSI's own Windows files, as updatePrograms() in PocketNT's Kernel.java places them.
+// HosNextGSI's own Windows files, as updatePrograms() in PocketNT's Kernel.java places them.
 void programs(const fs::path& root) {
-    const char* env = std::getenv("WINGSI_GUEST");
-    const fs::path guest = env ? env : "/system_ext/etc/wingsi/guest";
+    const char* env = std::getenv("HOSNEXT_GUEST");
+    const fs::path guest = env ? env : "/system_ext/etc/hosnext/guest";
     const char* const ours[][2] = {
         {"pntshell.exe", "System32/pntshell.exe"},     {"pntd3d.dll", "System32/pntd3d.dll"},
         {"pntaudio.dll", "System32/pntaudio.dll"},     {"pntd3d64.dll", "System32/pntd3d64.dll"},
@@ -195,7 +195,7 @@ int mobile(const fs::path& base, const std::string& bin) {
         if (!fs::is_regular_file(fs::symlink_status(given, ec))) die(std::string(kPackName) + " is not a file");
         if (access(given.c_str(), R_OK) != 0) die("cannot read " + given.string());
         if (!whole_pack(given)) die(std::string(kPackName) + " is not complete, or is not an image of Windows 10 Mobile");
-        // Its place for each start until the first one is over (rootdir/wingsi-boot.sh).
+        // Its place for each start until the first one is over (rootdir/hosnext-boot.sh).
         if (!move(given, pack)) die("cannot rename " + given.string());
     }
     if (!present(pack)) die(std::string("there is no ") + kPackName + " in " + (base / "download").string());
@@ -247,7 +247,7 @@ int main(int argc, char** argv) {
     for (const Image& i : kImages)
         if (target == i.key) image = &i;
     const bool phone = target == "mobile";
-    if (dir.empty() || bin.empty() || (!image && !phone)) die("usage: wingsi-setup -dir DIR -bin BIN -target LANG|mobile [-url URL] [-download-only]");
+    if (dir.empty() || bin.empty() || (!image && !phone)) die("usage: hosnext-setup -dir DIR -bin BIN -target LANG|mobile [-url URL] [-download-only]");
     if (url.empty() && image) {
         if (!sha.empty() || size) die("-sha256 and -size need -url");
         url = image->url;
@@ -329,7 +329,7 @@ int main(int argc, char** argv) {
         die("cannot put the new Windows in place");
     }
     if (!tidy(base)) note("some files stay in rootfs.old");
-    if (!std::getenv("WINGSI_KEEP_IMAGE")) fs::remove(esd, ec);
+    if (!std::getenv("HOSNEXT_KEEP_IMAGE")) fs::remove(esd, ec);
     say("done");
     return 0;
 }

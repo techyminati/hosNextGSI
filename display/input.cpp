@@ -11,7 +11,7 @@
 
 #include <algorithm>
 
-namespace wingsi {
+namespace hosnext {
 namespace {
 
 constexpr char kDir[] = "/dev/input";
@@ -165,4 +165,4 @@ void Input::report(Device& d) {
     }
 }
 
-}  // namespace wingsi
+}  // namespace hosnext

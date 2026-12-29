@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#define LOG_TAG "wingsi-host"
+#define LOG_TAG "hosnext-host"
 
 #include "host.h"
 
@@ -20,7 +20,7 @@
 
 using namespace android;
 
-namespace wingsi_host {
+namespace hosnext_host {
 
 struct Display::Impl {
     sp<SurfaceComposerClient> client;
@@ -100,4 +100,4 @@ void Display::close() {
     mImpl = nullptr;
 }
 
-}  // namespace wingsi_host
+}  // namespace hosnext_host

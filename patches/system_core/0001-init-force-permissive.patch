@@ -1,5 +1,5 @@
 From fddb5b552deadae9fc4f9703063ce14d48b47b1b Mon Sep 17 00:00:00 2001
-From: The winGSI authors <wingsi@localhost>
+From: The HosNextGSI authors <hosnext@localhost>
 Date: Thu, 24 Dec 2026 21:24:44 +0000
 Subject: [PATCH] init: let a product boot permissive on every build variant
 

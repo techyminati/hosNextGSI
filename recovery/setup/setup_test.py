@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Host test of wingsi-setup with a flaky local server and a fake pntsetup.
+"""Host test of hosnext-setup with a flaky local server and a fake pntsetup.
 
 usage: setup_test.py [BINARY]   (without BINARY it is built with clang++)
 W10M_PACK names WinDroid's w10m-pack, built for this computer, to test with it as well.
@@ -75,7 +75,7 @@ class SetupTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = pathlib.Path(self.tmp.name)
-        self.dir, self.bin, self.guest = t / "wingsi", t / "bin", t / "guest"
+        self.dir, self.bin, self.guest = t / "hosnext", t / "bin", t / "guest"
         for d in (self.dir, self.bin, self.guest):
             d.mkdir()
         (self.bin / "pntsetup").write_text(FAKE)
@@ -91,7 +91,7 @@ class SetupTest(unittest.TestCase):
                 f"http://127.0.0.1:{PORT}{path}", "-sha256", sha, "-size", str(len(DATA)), *more]
 
     def run_setup(self, path, *more, **kw):
-        env = dict(os.environ, WINGSI_GUEST=str(self.guest))
+        env = dict(os.environ, HOSNEXT_GUEST=str(self.guest))
         return subprocess.run(self.command(path, *more, **kw), capture_output=True, text=True, timeout=60, env=env)
 
     def esd(self):
@@ -180,7 +180,7 @@ class SetupTest(unittest.TestCase):
         self.assertIn("step unpack\n", r.stdout)
         self.assertTrue((self.dir / "mobile/c/Windows/System32/ntdll.dll").exists())
         self.assertTrue((self.dir / "mobile/.w10m-image").exists())
-        # It stays until the first start is over, under the name that wingsi-boot looks for.
+        # It stays until the first start is over, under the name that hosnext-boot looks for.
         self.assertTrue((self.dir / "mobile.w10p").exists())
         self.assertFalse((self.dir / "download/windows.w10p").exists())
         # Again, over the one that is there: what the user has put there stays.
@@ -227,7 +227,7 @@ if __name__ == "__main__":
         if len(sys.argv) > 1:
             BINARY = str(pathlib.Path(sys.argv.pop(1)).resolve())
         else:
-            BINARY = os.path.join(build, "wingsi-setup")
+            BINARY = os.path.join(build, "hosnext-setup")
             subprocess.check_call(["clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-fno-exceptions",
                                    str(HERE / "download.cpp"), str(HERE / "main.cpp"), "-o", BINARY])
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)

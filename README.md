@@ -1,7 +1,7 @@
-# winGSI
+# HosNextGSI
 
 A generic arm64 Android GSI that boots straight into Windows, with no zygote and no Android apps.
-You choose which one in winGSI Recovery, and can have both:
+You choose which one in HosNextGSI Recovery, and can have both:
 
 | | Windows 11 Pro 26H2 | Windows 10 Mobile |
 | --- | --- | --- |
@@ -12,11 +12,11 @@ You choose which one in winGSI Recovery, and can have both:
 | Free space | about 14 GB | about 4 GB |
 | Direct3D | on the GPU with Vulkan 1.3, else in software | in software |
 
-winGSI keeps only enough of Android to run the device's own vendor HALs.
+HosNextGSI keeps only enough of Android to run the device's own vendor HALs.
 
-winGSI is free and open source software by Aryan Sinha (techyminati) under the GPL. Source: https://github.com/techyminati/winGSI
+HosNextGSI is free and open source software by Aryan Sinha (techyminati) under the GPL. Source: https://github.com/techyminati/winGSI
 
-**winGSI is based on [PocketNT](https://github.com/everettjf/PocketNT) and on [iGSI](https://github.com/erfanoabdi/iGSI) by Erfan Abdi (erfanoabdi), which is based on [iDroid](https://github.com/tiann/idroid).**
+**HosNextGSI is based on [PocketNT](https://github.com/everettjf/PocketNT) and on [iGSI](https://github.com/erfanoabdi/iGSI) by Erfan Abdi (erfanoabdi), which is based on [iDroid](https://github.com/tiann/idroid).**
 Windows 10 Mobile runs thanks to [WinDroid](https://github.com/WindySha/WinDroid) by WindySha.
 It is not made or endorsed by any of these projects, or by Microsoft.
 
@@ -29,11 +29,11 @@ on a device yet.
 
 ## Screenshots
 
-winGSI Recovery, which installs Windows and looks after it:
+HosNextGSI Recovery, which installs Windows and looks after it:
 
 | Start | Welcome | Choose Windows | Windows 10 Mobile |
 | --- | --- | --- | --- |
-| ![The winGSI name at start](docs/images/recovery-splash.png) | ![The welcome page](docs/images/recovery-welcome.png) | ![Windows 11 Pro or Windows 10 Mobile](docs/images/recovery-windows.png) | ![How to bring the image](docs/images/recovery-mobile.png) |
+| ![The HosNextGSI name at start](docs/images/recovery-splash.png) | ![The welcome page](docs/images/recovery-welcome.png) | ![Windows 11 Pro or Windows 10 Mobile](docs/images/recovery-windows.png) | ![How to bring the image](docs/images/recovery-mobile.png) |
 
 | Wi-Fi | Language | License terms | Installing |
 | --- | --- | --- | --- |
@@ -60,22 +60,22 @@ Apply to the LineageOS tree before building, and again after a `repo sync`:
 | [`patches/system_core/0001-init-force-permissive.patch`](patches/system_core/0001-init-force-permissive.patch) | `system/core` | init boots SELinux permissive on every build variant |
 
     cd <tree>/system/core
-    git apply <tree>/device/wingsi/patches/system_core/*.patch
+    git apply <tree>/device/hosnext/patches/system_core/*.patch
 
     # check that it is applied
-    git apply --check -R <tree>/device/wingsi/patches/system_core/*.patch
+    git apply --check -R <tree>/device/hosnext/patches/system_core/*.patch
 
 Without it the product's `libinit.force_permissive` setting does nothing. It was made on
 LineageOS 24.0 (`system/core` 65d661b1a).
 
 ## Build
 
-This tree goes in `device/wingsi` of a LineageOS 24.0 checkout.
+This tree goes in `device/hosnext` of a LineageOS 24.0 checkout.
 
     export WITH_ADB_INSECURE=true
     source build/envsetup.sh
     source vendor/lineage/vars/aosp_target_release
-    lunch lineage_gsi_wingsi_arm64-$aosp_target_release-userdebug
+    lunch lineage_gsi_hosnext_arm64-$aosp_target_release-userdebug
     m systemimage
 
 Build `userdebug`; `user` builds are not supported.
@@ -93,7 +93,7 @@ Verified boot has to be off for `system`; flash your device's `vbmeta` from the 
     fastboot flash system system.img
     fastboot reboot
 
-The first boot opens winGSI Recovery: choose a Windows and install it. Later boots go straight to
+The first boot opens HosNextGSI Recovery: choose a Windows and install it. Later boots go straight to
 Windows. Press Volume Down while "Press Volume Down for Recovery" is on screen to open it again.
 
 ## Choose a Windows
@@ -106,14 +106,14 @@ image, `windows.w10p`, and the right to use it; WinDroid's
 [docs/windows-image.md](https://github.com/WindySha/WinDroid/blob/main/docs/windows-image.md) says how
 one is made. Turn on ADB in Recovery's Developer Options, open Windows 10 Mobile there, and:
 
-    adb push windows.w10p /data/wingsi/download/
+    adb push windows.w10p /data/hosnext/download/
 
 Then tap Install. This Windows has had no security updates for years: keep accounts and passwords
 that matter out of it.
 
 To change to the other one, open Recovery, then Windows, tap it, and choose "Use This One". Each
 keeps its own files, and Storage erases them separately. The choice is the property
-`persist.wingsi.system`: `windows11` or `mobile`.
+`persist.hosnext.system`: `windows11` or `mobile`.
 
 ## Screen
 
@@ -139,11 +139,11 @@ In both:
 
 Settings are properties, set with `setprop` or in the build:
 
-- `persist.wingsi.dpi`: the scale, for Windows 11.
-- `persist.wingsi.rotation`: `0`, `90`, `180` or `270`.
-- `persist.wingsi.gpu=0`: GPU setting, off, for Windows 11.
-- `persist.wingsi.brightness`: the backlight, `1` to `100`.
-- `persist.wingsi.screen_timeout`: seconds until the screen turns off; `0` means never.
+- `persist.hosnext.dpi`: the scale, for Windows 11.
+- `persist.hosnext.rotation`: `0`, `90`, `180` or `270`.
+- `persist.hosnext.gpu=0`: GPU setting, off, for Windows 11.
+- `persist.hosnext.brightness`: the backlight, `1` to `100`.
+- `persist.hosnext.screen_timeout`: seconds until the screen turns off; `0` means never.
 
 ## ADB
 
@@ -180,7 +180,7 @@ That shell is **root**: `adbd` always runs as root here, so there is nothing to 
 
 ## Logs
 
-Logs are in `/data/wingsi/tmp`.
+Logs are in `/data/hosnext/tmp`.
 
 ## License
 

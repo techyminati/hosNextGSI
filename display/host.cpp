@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// wingsi-display: Windows on the phone's own screen, with no Android framework. It does what
+// hosnext-display: Windows on the phone's own screen, with no Android framework. It does what
 // PocketNT's app does for its desktop (Link.java, Session.java, PanelView.java): it shows the
 // picture of PocketNT's session, gives it touches, keys, a mouse and the battery, and starts its
 // shell. The power key turns the screen off and on.
 //
 // Windows 10 Mobile runs on WinDroid's kernel, a modified PocketNT with the same session
-// (persist.wingsi.system=mobile, which winGSI Recovery sets). It has a shell of its own, takes the
+// (persist.hosnext.system=mobile, which HosNextGSI Recovery sets). It has a shell of its own, takes the
 // fingers themselves, and is drawn in one size only (phone.h). Its sound is played here
 // (speaker.h). The power key, held for three seconds, shuts it down.
 //
-//   wingsi-display                 as init starts it
-//   wingsi-display --print-size    the screen as Windows is to have it, WIDTHxHEIGHT
-//   wingsi-display --print-dpi     and its DPI
+//   hosnext-display                 as init starts it
+//   hosnext-display --print-size    the screen as Windows is to have it, WIDTHxHEIGHT
+//   hosnext-display --print-dpi     and its DPI
 //
-// Properties: persist.wingsi.rotation (0, 90, 180 or 270, clockwise), .dpi (96 to 480),
+// Properties: persist.hosnext.rotation (0, 90, 180 or 270, clockwise), .dpi (96 to 480),
 // .brightness (1 to 100), .screen_timeout (seconds without input until the screen goes off, 0
 // never), .theme (dark or light).
-#define LOG_TAG "wingsi-display"
+#define LOG_TAG "hosnext-display"
 
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -57,8 +57,8 @@ using android::base::SetProperty;
 
 namespace {
 
-constexpr char kSession[] = "wingsi.session";  // pocketnt --session (rootdir/wingsi-boot.sh)
-constexpr uid_t kUid = 2900;                   // its user (rootdir/init.wingsi.rc)
+constexpr char kSession[] = "hosnext.session";  // pocketnt --session (rootdir/hosnext-boot.sh)
+constexpr uid_t kUid = 2900;                   // its user (rootdir/init.hosnext.rc)
 constexpr int kKeyboardHoldMs = 1000;
 constexpr int kPowerHoldMs = 3000;  // Windows 10 Mobile only: Windows 11 has it in Start
 constexpr int kMouseFinger = 9;
@@ -70,19 +70,19 @@ int64_t now() {
 }
 
 int rotation() {
-    const int r = GetIntProperty("persist.wingsi.rotation", 0);
+    const int r = GetIntProperty("persist.hosnext.rotation", 0);
     return r == 90 || r == 180 || r == 270 ? r : 0;
 }
 
 // As the app sizes Windows on a phone: PanelActivity's density / 1.4.
 int dpi() {
-    const int chosen = GetIntProperty("persist.wingsi.dpi", 0);
+    const int chosen = GetIntProperty("persist.hosnext.dpi", 0);
     if (chosen >= 96 && chosen <= 480) return chosen;
     const int density = GetIntProperty("ro.sf.lcd_density", 420);
     return std::clamp(density * 96 / 224, 96, 480);
 }
 
-wingsi::screen::Mode windowsSize(wingsi::screen::Mode m) {
+hosnext::screen::Mode windowsSize(hosnext::screen::Mode m) {
     if (rotation() % 180) std::swap(m.width, m.height);
     return m;
 }
@@ -124,10 +124,10 @@ private:
     void fingers(const std::string& line) { if (!line.empty()) mSession.send(line); }
     int wait();  // until something is due, in milliseconds
 
-    wingsi::Session mSession;
-    std::unique_ptr<wingsi::Touch> mTouch;
-    std::unique_ptr<wingsi::Input> mInput;
-    wingsi::screen::Mode mSize;
+    hosnext::Session mSession;
+    std::unique_ptr<hosnext::Touch> mTouch;
+    std::unique_ptr<hosnext::Input> mInput;
+    hosnext::screen::Mode mSize;
     bool mOn = true, mAwake = false, mPictured = false;
     int mTimeout = 0;         // ms
     int64_t mActive = 0, mRetry = 0, mBatteryAt = 0;
@@ -135,12 +135,12 @@ private:
     int mX = 0, mY = 0;       // the mouse
     int mButtons = 0;
     bool mPointer = false;
-    wingsi::Box mClip;
+    hosnext::Box mClip;
     int64_t mVolumeUp = 0;    // since when it is held, 0: it is not, or has done its work
     // Windows 10 Mobile's.
     bool mMobile = false;
-    wingsi::Fingers mFingers;
-    wingsi::Speaker mSpeaker;
+    hosnext::Fingers mFingers;
+    hosnext::Speaker mSpeaker;
     int64_t mPower = 0;       // as mVolumeUp
     bool mPowerDown = false;
     std::string mBatteryLine, mZone, mAddresses = "?";
@@ -155,11 +155,11 @@ void Host::connect() {
     mBattery = -1, mBatteryAt = 0;
     mClip = {};
     mButtons = 0;
-    SetProperty("wingsi.bye", "");
-    mMobile = GetProperty("persist.wingsi.system", "") == "mobile";
-    wingsi::screen::keepShape(mMobile);
-    mSize = mMobile ? wingsi::screen::Mode{wingsi::kPhoneWidth, wingsi::kPhoneHeight}
-                    : windowsSize(wingsi::screen::size());
+    SetProperty("hosnext.bye", "");
+    mMobile = GetProperty("persist.hosnext.system", "") == "mobile";
+    hosnext::screen::keepShape(mMobile);
+    mSize = mMobile ? hosnext::screen::Mode{hosnext::kPhoneWidth, hosnext::kPhoneHeight}
+                    : windowsSize(hosnext::screen::size());
     mX = mSize.width / 2, mY = mSize.height / 2;
     show(mOn);
     if (mMobile) {
@@ -168,11 +168,11 @@ void Host::connect() {
         return;  // it starts its shell itself
     }
     // The shell is started once for each session, though this may have started again since.
-    const std::string pid = GetProperty("init.svc_debug_pid.wingsi-kernel", "");
-    if (!pid.empty() && GetProperty("wingsi.shell", "") == pid) return;
-    const std::string theme = GetProperty("persist.wingsi.theme", "") == "dark" ? "dark" : "light";
+    const std::string pid = GetProperty("init.svc_debug_pid.hosnext-kernel", "");
+    if (!pid.empty() && GetProperty("hosnext.shell", "") == pid) return;
+    const std::string theme = GetProperty("persist.hosnext.theme", "") == "dark" ? "dark" : "light";
     mSession.send("r\tpntshell.exe\tedge\t0\t" + theme);
-    SetProperty("wingsi.shell", pid);
+    SetProperty("hosnext.shell", pid);
 }
 
 void Host::show(bool seen) {
@@ -188,8 +188,8 @@ void Host::line(const std::string& l) {
         if (sscanf(l.c_str(), "x %d", &a) != 1) return;
         ALOGI("Windows has ended, %s", a ? "to start again" : "and is shut down");
         // It says the same of a restart that is asked for and of the end of a process that it
-        // cannot do without: wingsi-watch counts these, but allows more of them.
-        SetProperty("wingsi.bye", a ? "again" : "shutdown");
+        // cannot do without: hosnext-watch counts these, but allows more of them.
+        SetProperty("hosnext.bye", a ? "again" : "shutdown");
         return;
     }
     if (sscanf(l.c_str(), "g %d", &a) == 1) {
@@ -199,13 +199,13 @@ void Host::line(const std::string& l) {
     } else if (sscanf(l.c_str(), "c %d %d", &a, &b) == 2) {
         // Where a program or a finger has put it: the mouse goes on from there.
         mX = a, mY = b;
-        if (mPointer) wingsi::screen::pointer(true, mX, mY, mSession.width(), mSession.height());
+        if (mPointer) hosnext::screen::pointer(true, mX, mY, mSession.width(), mSession.height());
     } else if (sscanf(l.c_str(), "y %d", &a) == 1) {
         mAwake = a != 0;
         activity();
     } else if (sscanf(l.c_str(), "x %d", &a) == 1) {
         ALOGI("Windows has ended, %s", a ? "to start again" : "and is shut down");
-        SetProperty("wingsi.bye", a ? "restart" : "shutdown");  // wingsi-watch
+        SetProperty("hosnext.bye", a ? "restart" : "shutdown");  // hosnext-watch
     } else if (l.rfind("s ", 0) == 0) {
         ALOGI("not here, there is no Android to do it: %s", l.substr(2, l.find(' ', 2) - 2).c_str());
     }
@@ -216,11 +216,11 @@ void Host::finger(int id, bool down, float u, float v) {
     if (!mOn) return;
     if (mPointer) {
         mPointer = false;
-        wingsi::screen::pointer(false, 0, 0, mSize.width, mSize.height);
+        hosnext::screen::pointer(false, 0, 0, mSize.width, mSize.height);
     }
     int x, y;
     const bool pictured = mSession.pixels() != nullptr;
-    wingsi::screen::toPicture(u, v, pictured ? mSession.width() : mSize.width,
+    hosnext::screen::toPicture(u, v, pictured ? mSession.width() : mSize.width,
                               pictured ? mSession.height() : mSize.height, &x, &y);
     if (mMobile) {
         fingers(mFingers.set(id, down, x, y, now()));
@@ -259,7 +259,7 @@ void Host::key(int code, bool down) {
         }
         return;
     }
-    const int vk = wingsi::virtualKey(code);
+    const int vk = hosnext::virtualKey(code);
     if (!vk) return;
     if (!mOn && down) {
         // The volume keys work in the dark, a keyboard's turn the screen on.
@@ -276,7 +276,7 @@ void Host::mouse(int dx, int dy, int buttons, int wheel, int sideways) {
     }
     if (!mSession.pixels()) return;
     const int width = mSession.width(), height = mSession.height();
-    wingsi::Box in = mClip.within(width, height);
+    hosnext::Box in = mClip.within(width, height);
     if (in.empty()) in = {0, 0, width, height};
     // As fast at every DPI.
     const float speed = mMobile ? 2.f : std::max(1.f, dpi() / 96.f);
@@ -289,7 +289,7 @@ void Host::mouse(int dx, int dy, int buttons, int wheel, int sideways) {
         }
         mButtons = buttons;
         mPointer = true;
-        wingsi::screen::pointer(true, mX, mY, width, height);
+        hosnext::screen::pointer(true, mX, mY, width, height);
         return;
     }
     if (dx || dy || buttons != mButtons) {
@@ -301,7 +301,7 @@ void Host::mouse(int dx, int dy, int buttons, int wheel, int sideways) {
     if (wheel) mSession.send("w " + std::to_string(wheel * 120));
     if (sideways) mSession.send("h " + std::to_string(sideways * 120));
     mPointer = true;
-    wingsi::screen::pointer(true, mX, mY, width, height);
+    hosnext::screen::pointer(true, mX, mY, width, height);
 }
 
 void Host::setPower(bool on) {
@@ -311,9 +311,9 @@ void Host::setPower(bool on) {
     if (mMobile) fingers(mFingers.cancel(now()));
     else mTouch->cancel();
     if (!on) show(false);
-    wingsi::screen::power(on);
+    hosnext::screen::power(on);
     if (on) show(true);
-    SetProperty("wingsi.screen", on ? "1" : "0");
+    SetProperty("hosnext.screen", on ? "1" : "0");
     ALOGI("screen %s", on ? "on" : "off");
 }
 
@@ -329,13 +329,13 @@ void Host::battery() {
     status = android::base::Trim(status);
     const int percent = capacity.empty() ? -1 : atoi(capacity.c_str());
     if (mMobile) {
-        const std::string l = wingsi::batteryLine(percent, status, atoi(online.c_str()) > 0);
+        const std::string l = hosnext::batteryLine(percent, status, atoi(online.c_str()) > 0);
         if (l != mBatteryLine) mSession.send(l);
         mBatteryLine = l;
         phone();
         return;
     }
-    const int state = wingsi::batteryState(percent, status, atoi(online.c_str()) > 0);
+    const int state = hosnext::batteryState(percent, status, atoi(online.c_str()) > 0);
     if (state == mBattery) return;
     mBattery = state;
     mSession.send("B " + std::to_string(state));
@@ -344,7 +344,7 @@ void Host::battery() {
 void Host::phone() {
     std::string interface, addresses;
     network(&interface, &addresses);
-    if (addresses != mAddresses) mSession.send(wingsi::networkLine(interface, ++mChange));
+    if (addresses != mAddresses) mSession.send(hosnext::networkLine(interface, ++mChange));
     mAddresses = addresses;
     const std::string zone = GetProperty("persist.sys.timezone", "");
     if (!zone.empty() && zone != mZone) mSession.send("Z " + zone);
@@ -372,23 +372,23 @@ int Host::run() {
     sigprocmask(SIG_BLOCK, &ends, nullptr);
     const int signals = signalfd(-1, &ends, SFD_CLOEXEC);
 
-    if (!wingsi::screen::open(rotation())) {
+    if (!hosnext::screen::open(rotation())) {
         ALOGE("cannot set up the screen");
         return 1;
     }
-    mSize = windowsSize(wingsi::screen::size());
+    mSize = windowsSize(hosnext::screen::size());
     mX = mSize.width / 2, mY = mSize.height / 2;
-    mTimeout = std::clamp(GetIntProperty("persist.wingsi.screen_timeout", 300), 0, 86400) * 1000;
-    wingsi::screen::power(true);
-    wingsi::screen::brightness(
-            float(std::clamp(GetIntProperty("persist.wingsi.brightness", 60), 1, 100)) / 100.f);
-    SetProperty("wingsi.screen", "1");
+    mTimeout = std::clamp(GetIntProperty("persist.hosnext.screen_timeout", 300), 0, 86400) * 1000;
+    hosnext::screen::power(true);
+    hosnext::screen::brightness(
+            float(std::clamp(GetIntProperty("persist.hosnext.brightness", 60), 1, 100)) / 100.f);
+    SetProperty("hosnext.screen", "1");
     activity();
 
     const int d = dpi();
-    mTouch = std::make_unique<wingsi::Touch>(std::max(6, d / 12), std::max(20, d / 2),
+    mTouch = std::make_unique<hosnext::Touch>(std::max(6, d / 12), std::max(20, d / 2),
                                              [this](const std::string& s) { mSession.send(s); });
-    mInput = std::make_unique<wingsi::Input>(wingsi::InputEvents{
+    mInput = std::make_unique<hosnext::Input>(hosnext::InputEvents{
             [this](int id, bool down, float u, float v) { finger(id, down, u, v); },
             [this] {
                 if (mMobile) fingers(mFingers.cancel(now()));
@@ -406,7 +406,7 @@ int Host::run() {
         mInput->poll(&fds);
         if (::poll(fds.data(), fds.size(), wait()) < 0) continue;
         if (fds[0].revents) {
-            wingsi::screen::power(true);  // never left dark with nobody to say otherwise
+            hosnext::screen::power(true);  // never left dark with nobody to say otherwise
             return 0;
         }
         // Input first: what it leads to is then in the picture sooner.
@@ -415,15 +415,15 @@ int Host::run() {
             const bool open = mSession.receive();
             for (std::string l; mSession.next(&l);) line(l);
             if (const int sound = mSession.takeSound(); sound >= 0) mSpeaker.open(sound);
-            const wingsi::Box dirty = mSession.takeDirty();
+            const hosnext::Box dirty = mSession.takeDirty();
             if (mOn && mSession.pixels() && !dirty.empty()) {
-                wingsi::screen::draw(mSession.pixels(), mSession.width(), mSession.height(),
+                hosnext::screen::draw(mSession.pixels(), mSession.width(), mSession.height(),
                                      mSession.stride(), dirty);
                 if (!mPictured) {
                     mPictured = true;
                     activity();
                     SetProperty("service.bootanim.exit", "1");
-                    SetProperty("wingsi.boot.ok", "windows");  // init may count the boot
+                    SetProperty("hosnext.boot.ok", "windows");  // init may count the boot
                     ALOGI("Windows is on the screen, %dx%d", mSession.width(), mSession.height());
                 }
             }
@@ -459,8 +459,8 @@ int Host::run() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && !strcmp(argv[1], "--print-size")) {
-        wingsi::screen::Mode m;
-        if (!wingsi::screen::mode(&m)) return 1;
+        hosnext::screen::Mode m;
+        if (!hosnext::screen::mode(&m)) return 1;
         m = windowsSize(m);
         printf("%dx%d\n", m.width, m.height);
         return 0;

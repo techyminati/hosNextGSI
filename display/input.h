@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// evdev for wingsi-display: the phone's screen and buttons, and what is plugged in.
+// evdev for hosnext-display: the phone's screen and buttons, and what is plugged in.
 #pragma once
 
 #include <linux/input.h>
@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-namespace wingsi {
+namespace hosnext {
 
 struct InputEvents {
     // A finger of the phone's screen at u, v (0..1), or gone.
@@ -57,4 +57,4 @@ private:
     int mWatch = -1;
 };
 
-}  // namespace wingsi
+}  // namespace hosnext
