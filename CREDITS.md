@@ -21,6 +21,7 @@ HosNextGSI is built on:
 - **LineageOS** and **Android**, the base system the GSI is built from
 - **LVGL**, MIT (`recovery/third_party/lvgl/LICENCE.txt`)
 - **Inter** font, SIL Open Font License 1.1
+- **Material Symbols** by Google, Apache-2.0: the icons of HosNextGSI Recovery
 
 HosNextGSI is not made or endorsed by any of the projects above, nor by HUAWEI or Google.
 HarmonyOS, HUAWEI, Pura, MateBook and AppGallery are trademarks of Huawei; HosNextGSI is not

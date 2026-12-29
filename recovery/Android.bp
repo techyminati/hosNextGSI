@@ -126,6 +126,7 @@ cc_binary {
         "Inter-Regular.ttf",
         "Inter-SemiBold.ttf",
         "Inter-Bold.ttf",
+        "Symbols.ttf",
     ],
 }
 
@@ -146,6 +147,13 @@ prebuilt_etc {
 prebuilt_etc {
     name: "Inter-Bold.ttf",
     src: "third_party/inter/Inter-Bold.ttf",
+    sub_dir: "hosnext/fonts",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "Symbols.ttf",
+    src: "third_party/symbols/Symbols.ttf",
     sub_dir: "hosnext/fonts",
     system_ext_specific: true,
 }
