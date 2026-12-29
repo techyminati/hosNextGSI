@@ -19,7 +19,7 @@ on post-fs-data
     mkdir /data/wingsi/download 0770 2900 2900
     start wingsi-recovery
 
-# PocketNT's session, as an unprivileged user (2900, plus inet for Windows' sockets). The su
+# Windows' session, on PocketNT's kernel or WinDroid's, as an unprivileged user (2900, plus inet for Windows' sockets). The su
 # domain is permissive and exists only on userdebug and eng: bring-up only. As many files as an
 # Android app may have open: each Windows program is a process of the session's.
 service wingsi-kernel /system_ext/bin/wingsi-boot
