@@ -31,10 +31,13 @@ update pntd3d.dll System32/pntd3d.dll
 update pntaudio.dll System32/pntaudio.dll
 update pntd3d64.dll System32/pntd3d64.dll
 update pntaudio64.dll System32/pntaudio64.dll
+update pntsxs.dll System32/pntsxs.dll
+update pntsxs64.dll System32/pntsxs64.dll
 # Where 32-bit programs look for the same names.
 update pntshell.exe SysWOW64/pntshell.exe
 update pntd3d32.dll SysWOW64/pntd3d.dll
 update pntaudio32.dll SysWOW64/pntaudio.dll
+update pntsxs32.dll SysWOW64/pntsxs.dll
 
 size=$($E/bin/wingsi-display --print-size)
 dpi=$($E/bin/wingsi-display --print-dpi)

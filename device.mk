@@ -9,7 +9,8 @@ PRODUCT_PACKAGES += \
     pntvk \
     pntsound
 
-# Its Windows programs: the shell, and the graphics and sound drivers for ARM64, x64 and x86.
+# Its Windows programs: the shell, and for ARM64, x64 and x86 the graphics and sound drivers and
+# what keeps the assemblies that programs share.
 PRODUCT_PACKAGES += \
     wingsi-pntshell.exe \
     wingsi-pntd3d.dll \
@@ -17,7 +18,10 @@ PRODUCT_PACKAGES += \
     wingsi-pntd3d32.dll \
     wingsi-pntaudio.dll \
     wingsi-pntaudio64.dll \
-    wingsi-pntaudio32.dll
+    wingsi-pntaudio32.dll \
+    wingsi-pntsxs.dll \
+    wingsi-pntsxs64.dll \
+    wingsi-pntsxs32.dll
 
 # First-run setup and recovery (recovery/).
 PRODUCT_PACKAGES += \

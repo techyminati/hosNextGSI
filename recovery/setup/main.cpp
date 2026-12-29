@@ -172,7 +172,9 @@ void programs(const fs::path& root) {
         {"pntshell.exe", "System32/pntshell.exe"},     {"pntd3d.dll", "System32/pntd3d.dll"},
         {"pntaudio.dll", "System32/pntaudio.dll"},     {"pntd3d64.dll", "System32/pntd3d64.dll"},
         {"pntaudio64.dll", "System32/pntaudio64.dll"}, {"pntshell.exe", "SysWOW64/pntshell.exe"},
-        {"pntd3d32.dll", "SysWOW64/pntd3d.dll"},       {"pntaudio32.dll", "SysWOW64/pntaudio.dll"}};
+        {"pntd3d32.dll", "SysWOW64/pntd3d.dll"},       {"pntaudio32.dll", "SysWOW64/pntaudio.dll"},
+        {"pntsxs.dll", "System32/pntsxs.dll"},         {"pntsxs64.dll", "System32/pntsxs64.dll"},
+        {"pntsxs32.dll", "SysWOW64/pntsxs.dll"}};
     for (const auto& one : ours) {
         const fs::path from = guest / one[0], to = root / "Windows" / one[1];
         if (!is_dir(to.parent_path())) continue;

@@ -10,7 +10,8 @@ fail() { echo "FAIL: $*"; failed=1; }
 stub() { cat >"$1"; chmod 755 "$1"; }
 
 mkdir -p "$t/bin" "$t/sys/bin/wingsi" "$t/sys/etc/wingsi/guest" "$t/data"
-for f in pntshell.exe pntd3d.dll pntd3d64.dll pntd3d32.dll pntaudio.dll pntaudio64.dll pntaudio32.dll; do
+for f in pntshell.exe pntd3d.dll pntd3d64.dll pntd3d32.dll pntaudio.dll pntaudio64.dll pntaudio32.dll pntsxs.dll pntsxs64.dll \
+    pntsxs32.dll; do
     echo "new $f" >"$t/sys/etc/wingsi/guest/$f"
 done
 stub "$t/bin/getprop" <<X
@@ -46,6 +47,7 @@ grep -q ^POCKETNT_GPU= "$t/env" && fail "the GPU is off"
 grep -q '^wingsi.ended 7:' "$t/props" || fail "the status: $(cat "$t/props")"
 [ "$(cat "$R/Windows/System32/pntshell.exe")" = "new pntshell.exe" ] || fail "the shell is not updated"
 [ "$(cat "$R/Windows/SysWOW64/pntd3d.dll")" = "new pntd3d32.dll" ] || fail "the 32-bit driver"
+[ "$(cat "$R/Windows/SysWOW64/pntsxs.dll")" = "new pntsxs32.dll" ] || fail "the 32-bit assemblies"
 
 # Options, variables and no GPU; the last log is kept.
 printf -- '--iso\n/a b.iso' >"$t/data/pocketnt.args"

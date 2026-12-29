@@ -124,3 +124,27 @@ prebuilt_etc {
     sub_dir: "wingsi/guest",
     system_ext_specific: true,
 }
+
+prebuilt_etc {
+    name: "wingsi-pntsxs.dll",
+    src: "prebuilt/guest/pntsxs.dll",
+    filename: "pntsxs.dll",
+    sub_dir: "wingsi/guest",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "wingsi-pntsxs64.dll",
+    src: "prebuilt/guest/pntsxs64.dll",
+    filename: "pntsxs64.dll",
+    sub_dir: "wingsi/guest",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "wingsi-pntsxs32.dll",
+    src: "prebuilt/guest/pntsxs32.dll",
+    filename: "pntsxs32.dll",
+    sub_dir: "wingsi/guest",
+    system_ext_specific: true,
+}
