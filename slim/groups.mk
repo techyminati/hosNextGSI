@@ -4,7 +4,7 @@
 # belong here: their libraries drop out by themselves, and a library that something kept
 # still needs must stay. Check a change with check.sh.
 
-HOSNEXT_SLIM_GROUPS := virt mainline media radios art framework fonts tools
+HOSNEXT_SLIM_GROUPS := virt mainline radios art framework fonts tools
 
 # Virtual machines (pKVM). libavf.so, one of the libraries open to vendors, goes with them.
 HOSNEXT_SLIM_virt := \
@@ -36,11 +36,10 @@ HOSNEXT_SLIM_mainline := \
     com.android.uwb \
     com.android.webapp \
 
-# Software codecs, extractors and transcoding. Sound is PCM and does not use them, and HosNextGSI
-# has no video path yet. mediaserver from the system image stays, and no group may drop it.
-HOSNEXT_SLIM_media := \
-    com.android.media \
-    com.android.media.swcodec \
+# Not a group: the codec and extractor APEXes (com.android.media, com.android.media.swcodec)
+# stay in every build. hosnext-display's sound and picture go through libaaudio, libmediandk
+# and audioserver, and the codecs' services are not left out to save space. The rc's
+# codecs switch (init.hosnext-slim.rc) still stops them on purpose.
 
 # The Bluetooth stack and Wi-Fi's framework half. Bluetooth is planned and needs the first.
 # Our Wi-Fi uses the vendor's supplicant, neither of these.
@@ -128,7 +127,7 @@ HOSNEXT_SLIM_framework := \
     Traceur \
     UsbDisableDebugger \
 
-# Android's fonts (fonts.mk). Windows draws with its own fonts.
+# Android's fonts (fonts.mk). HarmonyOS draws with its own fonts.
 include device/hosnext/slim/fonts.mk
 
 # Comforts LineageOS adds for a shell. Not Android overhead; keep them while debugging.

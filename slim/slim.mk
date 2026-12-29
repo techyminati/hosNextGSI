@@ -8,7 +8,7 @@ include device/hosnext/slim/groups.mk
 
 hosnext_slim := $(HOSNEXT_SLIM)
 ifneq ($(filter all,$(hosnext_slim)),)
-hosnext_slim += virt mainline media art framework fonts daemons
+hosnext_slim += virt mainline art framework fonts daemons
 endif
 hosnext_slim := $(sort $(filter-out all,$(hosnext_slim)))
 
