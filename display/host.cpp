@@ -142,6 +142,7 @@ private:
     wingsi::Fingers mFingers;
     wingsi::Speaker mSpeaker;
     int64_t mPower = 0;       // as mVolumeUp
+    bool mPowerDown = false;
     std::string mBatteryLine, mZone, mAddresses = "?";
     int mChange = 0;
 };
@@ -235,6 +236,8 @@ void Host::finger(int id, bool down, float u, float v) {
 void Host::key(int code, bool down) {
     activity();
     if (code == KEY_POWER) {
+        if (down && mPowerDown) return;  // a key that repeats
+        mPowerDown = down;
         if (down) setPower(!mOn);
         mPower = down && mMobile ? now() : 0;
         return;
