@@ -16,7 +16,8 @@ HosNextGSI keeps only enough of Android to run the device's own vendor HALs.
 ## How it works
 
 Droidmony's runtime (`droidmony/runtime`) runs HarmonyOS' programs as ordinary Linux processes,
-with no container and no Android framework under them. Turnip (Adreno) or PanVK (Mali) draw on the
+with no emulator and no Android framework under them; HarmonyOS keeps its own root directory
+in the data partition. Turnip (Adreno) or PanVK (Mali) draw on the
 GPU. `hosnext-display` shows HarmonyOS' layers on the screen through SurfaceFlinger.
 
 ## Status
