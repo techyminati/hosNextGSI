@@ -99,26 +99,31 @@ static std::vector<pollfd> touchscreens() {
     return fds;
 }
 
-// The program a process runs, without its directory. Not its comm. HarmonyOS' programs all run
-// as msh, started as "msh +ROOT PROGRAM ...", so for msh the program is the third argument.
-static std::string program(const std::string& proc) {
+// Whether a process is one of these programs. Not by its comm. HarmonyOS' programs all run msh, as
+// "msh +ROOT PROGRAM NAME ARGS...": a driver host is told by its arguments (hdf_devhost -n
+// composer_host), an app by NAME, which appspawn writes over its own. So any of them counts.
+static bool runs(const std::string& proc, const std::vector<std::string>& names) {
+    const auto known = [&](const std::string& path) {
+        return std::find(names.begin(), names.end(), path.substr(path.rfind('/') + 1)) !=
+               names.end();
+    };
     char path[256];
     const ssize_t n = readlink((proc + "/exe").c_str(), path, sizeof(path));
-    if (n <= 0) return "";
+    if (n <= 0) return false;
     const std::string exe(path, n);
-    if (exe.substr(exe.rfind('/') + 1) != "msh") return exe.substr(exe.rfind('/') + 1);
+    if (exe.substr(exe.rfind('/') + 1) != "msh") return known(exe);
 
     // Zeroed, so the last byte is a NUL and every string below ends.
     char args[1024] = {};
     FILE* f = fopen((proc + "/cmdline").c_str(), "re");
-    if (!f) return "";
+    if (!f) return false;
     const size_t len = fread(args, 1, sizeof(args) - 1, f);
     fclose(f);
-    const char* arg = args;
-    for (int i = 0; i < 2 && arg < args + len; i++) arg += strlen(arg) + 1;
-    if (arg >= args + len) return "";
-    const std::string file(arg);
-    return file.substr(file.rfind('/') + 1);
+    int i = 0;
+    for (const char* arg = args; arg < args + len; arg += strlen(arg) + 1) {
+        if (i++ >= 2 && known(arg)) return true;
+    }
+    return false;
 }
 
 // The processes with these names.
@@ -129,9 +134,7 @@ static std::vector<int32_t> processes(const std::vector<std::string>& names) {
     while (dirent* e = readdir(dir)) {
         if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
         const std::string proc = std::string("/proc/") + e->d_name;
-        if (std::find(names.begin(), names.end(), program(proc)) != names.end()) {
-            pids.push_back(atoi(e->d_name));
-        }
+        if (runs(proc, names)) pids.push_back(atoi(e->d_name));
     }
     closedir(dir);
     return pids;
@@ -167,7 +170,8 @@ static int64_t cpuTicks(int32_t pid) {
 }
 
 // Whether frames are being drawn: render_service, composer_host and hosnext-display together
-// used a fifth of a CPU or more over the last quarter second. An idle screen's frames do not add up to that.
+// used a fifth of a CPU or more over the last quarter second. An idle screen's frames do not add up
+// to that.
 struct Drawing {
     std::vector<int32_t> pids;
     int64_t at = 0, ticks = 0;
