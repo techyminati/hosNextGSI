@@ -130,6 +130,9 @@ void show(std::function<void()> refresh) {
     if (refresh) refresh();
 }
 
+// What is being installed: gSystem changes only once that is done.
+System gInstalls = System::kDesktop;
+
 // ---- Wi-Fi ----
 
 std::string wifiText(const WifiStatus& s) {
@@ -235,7 +238,9 @@ void wifiScreen() {
     lv_obj_t* holder = ui::card(p.body);
     lv_obj_t* next = nullptr;
     if (gFirstRun) next = ui::button(p.footer, "Continue", [] {
-        if (wingsi::wifiStatus().state == "online") languageScreen();
+        // Windows 10 Mobile can do without, but has no way of its own to join a network here.
+        if (gInstalls == System::kMobile) mobileScreen();
+        else if (wingsi::wifiStatus().state == "online") languageScreen();
     });
 
     auto shown = std::make_shared<std::string>("?");
@@ -249,7 +254,10 @@ void wifiScreen() {
                 lv_color_hex(s.state == "wrong-password" || s.state == "failed" ? ui::kRed
                                                                                : ui::kSecondary),
                 0);
-        if (next) lv_obj_set_style_opa(next, s.state == "online" ? LV_OPA_COVER : LV_OPA_30, 0);
+        if (next) {
+            const bool ready = s.state == "online" || gInstalls == System::kMobile;
+            lv_obj_set_style_opa(next, ready ? LV_OPA_COVER : LV_OPA_30, 0);
+        }
         const auto list = wingsi::wifiList();
         std::string key = s.state + s.ssid;
         for (const auto& n : list) key += n.ssid + std::to_string(n.dbm / 15) + n.security + "\n";
@@ -283,9 +291,6 @@ std::string rounded(long long n) {
     snprintf(s, sizeof(s), n % 1000000000 ? "%.1f GB" : "%.0f GB", n / 1e9);
     return s;
 }
-
-// What is being installed: gSystem changes only once that is done.
-System gInstalls = System::kDesktop;
 
 void startSetup() {
     gSetup.start(gDir, gBin, gInstalls == System::kMobile ? "mobile" : gLanguage->key);
@@ -321,7 +326,10 @@ void licenseScreen() {
 // It is not downloaded: Microsoft has no server for it. The user copies the file, over ADB, and
 // this waits for it.
 void mobileScreen() {
-    auto p = ui::page("windows 10 mobile", "back", [] { systemScreen(); });
+    auto p = ui::page("windows 10 mobile", "back", [] {
+        if (gFirstRun) wifiScreen();
+        else systemScreen();
+    });
     ui::paragraph(p.body,
                   "Microsoft's last Windows for phones, with Start and its apps. It has had no security updates for years: do not use "
                   "it for accounts or passwords that matter.",
@@ -368,8 +376,9 @@ void mobileScreen() {
 
 void tapSystem(System s) {
     const auto install = [s] {
-        if (s == System::kMobile) mobileScreen();
-        else if (gFirstRun) wifiScreen();
+        gInstalls = s;
+        if (gFirstRun) wifiScreen();
+        else if (s == System::kMobile) mobileScreen();
         else languageScreen();
     };
     if (!installed(s)) {
@@ -396,7 +405,7 @@ void systemScreen() {
     for (const System s : {System::kDesktop, System::kMobile}) {
         const bool there = installed(s), chosen = there && s == gSystem;
         const std::string what = s == System::kMobile
-                ? "From a file you bring, 3 GB"
+                ? "From a file you bring, " + rounded(wingsi::kMobileNeeded)
                 : "Downloaded from Microsoft, " + rounded(wingsi::kNeeded);
         ui::row(c, s == System::kMobile ? wingsi::kMobileName : wingsi::kWindowsName,
                 chosen ? LV_SYMBOL_OK : LV_SYMBOL_RIGHT, [s] { tapSystem(s); },
@@ -723,13 +732,19 @@ bool throughLink(const std::string& name) {
 }
 
 // Empties gDir/name; the directory stays, with its owner. Links are removed, not followed.
-// Windows 10 Mobile's go themselves: its unpacker makes new ones, and takes one that is there for
-// an installation.
+// Windows 10 Mobile's go themselves: its unpacker makes new ones, and refuses to install over half
+// of one. So it is renamed first, which a power cut cannot do by halves; the setup removes the rest.
 void empty(const std::string& name) {
     if (throughLink(name)) return;
     std::error_code e;
     if (name.rfind("mobile", 0) == 0) {
-        std::filesystem::remove_all(gDir + "/" + name, e);
+        std::string path = gDir + "/" + name;
+        if (name == "mobile") {
+            const std::string erased = path + ".erased";
+            std::filesystem::remove_all(erased, e);
+            if (rename(path.c_str(), erased.c_str()) == 0) path = erased;
+        }
+        std::filesystem::remove_all(path, e);
         if (e) ALOGW("%s: %s", name.c_str(), e.message().c_str());
         return;
     }
@@ -755,9 +770,6 @@ void working(const std::string& title, std::vector<std::string> names) {
         for (const auto& name : names) {
             if (name == "rootfs" && !throughLink(name + "/Windows/System32")) {
                 unlink((gDir + "/rootfs/Windows/System32/ntdll.dll").c_str());
-            }
-            if (name == "mobile" && !throughLink(name)) {
-                unlink((gDir + "/mobile/.w10m-image").c_str());
             }
         }
         for (const auto& name : names) empty(name);

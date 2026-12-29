@@ -16,8 +16,9 @@ constexpr long long kNeeded = 14000000000;
 
 constexpr const char* kMobileName = "Windows 10 Mobile";
 constexpr const char* kMobileBuild = "10.0.15254";
-// Unpacked, with some room for its first start. The unpacker looks again, to the megabyte.
-constexpr long long kMobileNeeded = 3000000000;
+// 2.6 GB unpacked, its file, which stays until the first start is over, and room for that start. The
+// unpacker looks again, to the megabyte.
+constexpr long long kMobileNeeded = 4000000000;
 // The file, in the download folder of /data/wingsi (recovery/setup/mobile.h), and where the setup
 // moves it: it stays there until the first start is over.
 constexpr const char* kMobileFile = "windows.w10p";
