@@ -68,6 +68,34 @@ cc_prebuilt_binary {
     srcs: ["prebuilt/pntsetup"],
 }
 
+// WinDroid's kernel, for Windows 10 Mobile, and what unpacks its image: built from windroid/ by the
+// same script. They sit apart: its pocketnt looks for a pntgpu of its own beside itself.
+cc_defaults {
+    name: "wingsi_mobile_prebuilt",
+    defaults: ["wingsi_prebuilt"],
+    relative_install_path: "wingsi/mobile",
+}
+
+cc_prebuilt_binary {
+    name: "wingsi-mobile-pocketnt",
+    defaults: ["wingsi_mobile_prebuilt"],
+    srcs: ["prebuilt/mobile/pocketnt"],
+    stem: "pocketnt",
+}
+
+cc_prebuilt_binary {
+    name: "wingsi-mobile-pntgpu",
+    defaults: ["wingsi_mobile_prebuilt"],
+    srcs: ["prebuilt/mobile/pntgpu"],
+    stem: "pntgpu",
+}
+
+cc_prebuilt_binary {
+    name: "w10m-pack",
+    defaults: ["wingsi_mobile_prebuilt"],
+    srcs: ["prebuilt/mobile/w10m-pack"],
+}
+
 // PocketNT's own Windows programs, which wingsi-setup and each boot put into Windows.
 prebuilt_etc {
     name: "wingsi-pntshell.exe",

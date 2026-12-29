@@ -23,6 +23,12 @@ PRODUCT_PACKAGES += \
     wingsi-pntsxs64.dll \
     wingsi-pntsxs32.dll
 
+# The other Windows: 10 Mobile, on WinDroid's kernel, from an image the user brings.
+PRODUCT_PACKAGES += \
+    wingsi-mobile-pocketnt \
+    wingsi-mobile-pntgpu \
+    w10m-pack
+
 # First-run setup and recovery (recovery/).
 PRODUCT_PACKAGES += \
     wingsi-recovery \
