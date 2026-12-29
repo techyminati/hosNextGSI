@@ -4,7 +4,7 @@
 // have. audioserver registers media.audio_flinger only once "activity" and "sensor_privacy"
 // answer, and lets an app open a stream only once system_server has told it that app's
 // package and permissions. This stands in for both: nothing is restricted, and only the
-// Windows session's user (2900, PocketNT's pntsound) is made known. Runs as system, which
+// HarmonyOS session's user (2900) is made known. Runs as system, which
 // audioserver demands for that push.
 //
 // Cameras and codecs need two more: "processinfo", without which no camera opens, and
@@ -205,8 +205,8 @@ bool populate(const sp<IBinder>& binder) {
         if (!status.isOk()) ALOGE("populatePermissionState: %s", status.toString8().c_str());
     }
 
-    // AudioService would set the stream volumes. Full level here: Windows' volume is applied to
-    // the samples by pntsound.
+    // AudioService would set the stream volumes. Full level here: the session's own volume is
+    // applied to the samples, not in this service.
     constexpr int kMax = 15;
     AudioDeviceDescription device;
     device.type = AudioDeviceType::OUT_DEFAULT;

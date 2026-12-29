@@ -7,6 +7,6 @@ service hosnext-audio-services /system_ext/bin/hosnext-audio-services
     seclabel u:r:su:s0
     disabled
 
-# Before the Windows session: pntsound, which the kernel starts, needs audioserver up.
+# Before the HarmonyOS session starts (hosnext-boot): its programs' sound needs audioserver up.
 on nonencrypted
     start hosnext-audio-services
