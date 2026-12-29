@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// What HarmonyOS' graphics driver has to know about Android's (hosnext-boot asks it).
+cc_binary {
+    name: "hosnext-gpu",
+    system_ext_specific: true,
+    compile_multilib: "64",
+    srcs: ["hint.cpp"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    shared_libs: [
+        "libEGL",
+        "libGLESv2",
+    ],
+}
