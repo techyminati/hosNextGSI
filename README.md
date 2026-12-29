@@ -43,6 +43,7 @@ GPU. `hosnext-display` shows HarmonyOS' layers on the screen through SurfaceFlin
 - HUAWEI's own recovery program.
 - AppGallery downloads.
 - Installing HAP files from Recovery.
+- Going on with an installation that was stopped: it starts over.
 
 ## Required patch
 
@@ -73,8 +74,8 @@ This tree goes in `device/hosnext` of a LineageOS 24.0 checkout.
 
 Build `userdebug`; `user` builds are not supported.
 
-The runtime and drivers in `prebuilt/` come from release 0.2.0 of Droidmony. Run `prebuilt/fetch.sh`
-to get them. The source they come from is in `droidmony/`, see its
+The runtime and drivers in `prebuilt/` are those of Droidmony's release 0.2.0; `prebuilt/fetch.sh`
+fetches them again. The source they come from is in `droidmony/`, see its
 [README](droidmony/README.md).
 
 ## Flash
@@ -109,7 +110,6 @@ Settings are properties, set with `setprop` or in the build:
 
 - `persist.hosnext.rotation`: `0`, `90`, `180` or `270`.
 - `persist.hosnext.brightness`: the backlight, `1` to `100`.
-- `persist.hosnext.screen_timeout`: seconds until the screen turns off; `0` means never.
 
 ## ADB
 

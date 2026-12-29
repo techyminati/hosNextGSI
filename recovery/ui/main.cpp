@@ -429,18 +429,29 @@ void installScreen() {
     lv_obj_t* detail = ui::paragraph(c, "");
     lv_obj_t* problem = ui::paragraph(p.body, "", ui::fonts().footnote, ui::kRed);
     ui::paragraph(p.body,
-                  "Keep the device connected to power. An interrupted download goes on from where "
-                  "it stopped.",
+                  "Keep the device connected to power. The firmware is unpacked while it arrives: a "
+                  "lost connection is waited for, but an installation that is stopped starts over.",
                   ui::fonts().footnote);
-    lv_obj_t* action = ui::button(p.footer, "Pause", [] {
+    // Asked first: gigabytes may be lost.
+    auto stopThen = [](std::function<void()> then) {
         if (gSetup.finishing()) return;
-        if (gSetup.running()) gSetup.stop();
+        if (!gSetup.running()) {
+            then();
+            return;
+        }
+        ui::confirm("Stop the Installation?", "It will start over from the beginning.", "Stop",
+                    [then] {
+                        if (gSetup.finishing() || gSetup.done) return;
+                        gSetup.stop();
+                        then();
+                    });
+    };
+    lv_obj_t* action = ui::button(p.footer, "Stop", [stopThen] {
+        if (gSetup.running()) stopThen([] {});
         else startSetup();
     });
-    lv_obj_t* wifi = ui::button(p.footer, "Wi-Fi", [] {
-        if (gSetup.finishing()) return;
-        gSetup.stop();
-        wifiScreen();
+    lv_obj_t* wifi = ui::button(p.footer, "Wi-Fi", [stopThen] {
+        stopThen([] { wifiScreen(); });
     }, false);
 
     show([percent, what, bar, detail, problem, action, wifi] {
@@ -471,12 +482,15 @@ void installScreen() {
             value = gSetup.stepTotal > 0
                             ? static_cast<int>(std::min(1.0, double(gSetup.stepDone) /
                                                                      gSetup.stepTotal) * 1000)
-                            : 0;
-            info = "Step: " + gSetup.step;
+                            : gSetup.step == "unpack" && !gFile.empty() ? 0
+                                                                        : 1000;
+            info = gSetup.step == "unpack" ? "Unpacking the system"
+                   : gSetup.step == "adapt" ? "Fitting it to this device"
+                                            : "Finishing";
         }
         std::string trouble;
         if (!gSetup.running()) {
-            title = gSetup.error.empty() ? "Paused" : "Setup Stopped";
+            title = gSetup.error.empty() ? "Stopped" : "Installation Failed";
             trouble = gSetup.error;
         } else if (!gSetup.retry.empty()) {
             title = "Waiting for the Network...";
@@ -491,8 +505,8 @@ void installScreen() {
         lv_label_set_text(detail, info.c_str());
         lv_label_set_text(problem, trouble.c_str());
         lv_label_set_text(lv_obj_get_child(action, 0),
-                          gSetup.running() ? "Pause" : gSetup.error.empty() ? "Resume"
-                                                                            : "Try Again");
+                          gSetup.running() ? "Stop" : gSetup.error.empty() ? "Start Again"
+                                                                           : "Try Again");
     });
 }
 
@@ -771,13 +785,12 @@ void displayScreen() {
         redrawDisplay();
     });
     lv_obj_t* d = ui::card(p.body);
-    setting(d, "Rotation", "persist.hosnext.rotation", "0",
+    setting(d, "Rotation", "persist.hosnext.rotation",
+            !strcmp(gSystem->kind, "pc") ? "90" : "0",  // as hosnext-display has it
             {{"0°", "0"}, {"90°", "90"}, {"180°", "180"}, {"270°", "270"}});
     setting(d, "Brightness", "persist.hosnext.brightness", "60",
             {{"20%", "20"}, {"40%", "40"}, {"60%", "60"}, {"80%", "80"}, {"100%", "100"}});
-    setting(d, "Screen Timeout", "persist.hosnext.screen_timeout", "300",
-            {{"1 minute", "60"}, {"5 minutes", "300"}, {"30 minutes", "1800"}, {"Never", "0"}});
-    ui::paragraph(p.body, "Rotation, brightness and timeout are those of HarmonyOS' screen.",
+    ui::paragraph(p.body, "Rotation and brightness are those of HarmonyOS' screen.",
                   ui::fonts().footnote);
     show(nullptr);
 }

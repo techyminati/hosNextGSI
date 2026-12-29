@@ -15,7 +15,7 @@ affiliated with HUAWEI.
 
 Later boots show "Press Volume Down for Recovery" for four seconds. The menu has Start, HarmonyOS
 (switch, install, remove), Wi-Fi, storage, factory reset, display (light or dark, rotation,
-brightness, screen timeout), developer options (ADB), logs, the device check, power and About.
+brightness), developer options (ADB), logs, the device check, power and About.
 
 The check needs arm64, a 4.19 kernel or newer, 4 KB pages and an Adreno (`/dev/kgsl-3d0`) or Mali
 (`/dev/mali0`, on trial) GPU. Below 6 GB of memory or with too little storage it warns. A system is
