@@ -199,6 +199,7 @@ int mobile(const fs::path& base, const std::string& bin) {
         if (!move(given, pack)) die("cannot rename " + given.string());
     }
     if (!present(pack)) die(std::string("there is no ") + kPackName + " in " + (base / "download").string());
+    remove_tree(base / "mobile.erased");  // what an erasing that was cut off has left
     say("step unpack");
     std::string why = "unpacking failed, see tmp/setup.log";
     // "p done total work stage": how much there is to do shows only after everything was looked at.

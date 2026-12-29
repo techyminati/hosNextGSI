@@ -194,6 +194,11 @@ class SetupTest(unittest.TestCase):
         self.mobile(False)
         self.assertIn("progress 5 10\n", (self.pack(False), self.run_mobile())[1].stdout)
 
+    def test_mobile_after_an_erasing_that_was_cut_off(self):
+        (self.dir / "mobile.erased/c").mkdir(parents=True)
+        self.mobile(False)
+        self.assertFalse((self.dir / "mobile.erased").exists())
+
     def test_mobile_with_the_real_unpacker(self):
         if not PACKER:
             self.skipTest("W10M_PACK does not name one")
